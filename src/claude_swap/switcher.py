@@ -1030,63 +1030,68 @@ class ClaudeAccountSwitcher:
         self._refuse_session_shell()
         if not self._validate_email(new_email):
             raise ValidationError(f"Invalid email format: {new_email}")
-        self._get_sequence_data_migrated()
-        account_num = self._resolve_account_identifier(identifier)
-        data = self._get_sequence_data() or {}
-        record = data.get("accounts", {}).get(account_num or "")
-        if not record:
-            raise AccountNotFoundError(
-                f"No account found with identifier: {identifier}"
-            )
-        old_email = record.get("email", "")
-        org = record.get("organizationUuid", "") or ""
-        if (record.get("uuid") or "").strip():
-            raise ValidationError(
-                f"Account {account_num} came from a login, which sets its email; "
-                "only token accounts can be relabelled"
-            )
-        if new_email == old_email:
-            return account_num, old_email
-        holder = self._find_account_slot(data, new_email, org)
-        if holder is not None:
-            raise ConfigError(f"{new_email} is already account slot {holder}")
+        # Same lock as swap/move/switch: a concurrent sequence write must not
+        # interleave with the move. FileLock is non-reentrant; nothing below
+        # takes it.
+        with FileLock(self.lock_file):
+            self._get_sequence_data_migrated()
+            account_num = self._resolve_account_identifier(identifier)
+            data = self._get_sequence_data() or {}
+            record = data.get("accounts", {}).get(account_num or "")
+            if not record:
+                raise AccountNotFoundError(
+                    f"No account found with identifier: {identifier}"
+                )
+            old_email = record.get("email", "")
+            org = record.get("organizationUuid", "") or ""
+            if (record.get("uuid") or "").strip():
+                raise ValidationError(
+                    f"Account {account_num} came from a login, which sets its email; "
+                    "only token accounts can be relabelled"
+                )
+            if new_email == old_email:
+                return account_num, old_email
+            holder = self._find_account_slot(data, new_email, org)
+            if holder is not None:
+                raise ConfigError(f"{new_email} is already account slot {holder}")
 
-        # New-keyed copies first, old ones dropped last: an interruption
-        # leaves a duplicate, never a slot with no credential.
-        credentials = self._read_account_credentials(account_num, old_email)
-        config = json.loads(self._read_account_config(account_num, old_email) or "{}")
-        config.setdefault("oauthAccount", {})["emailAddress"] = new_email
-        self._store._write_account_credentials(account_num, new_email, credentials)
-        self._write_account_config(account_num, new_email, json.dumps(config))
+            # New-keyed copies first, old ones dropped last: an interruption
+            # leaves a duplicate, never a slot with no credential.
+            credentials = self._read_backup_or_abort(account_num, old_email)
+            config = json.loads(self._read_account_config(account_num, old_email) or "{}")
+            config.setdefault("oauthAccount", {})["emailAddress"] = new_email
+            if credentials:
+                self._store._write_account_credentials(account_num, new_email, credentials)
+            self._write_account_config(account_num, new_email, json.dumps(config))
 
-        old_dir = self._session_dir(account_num, old_email)
-        new_dir = self._session_dir(account_num, new_email)
-        if old_dir.is_dir() and not old_dir.is_symlink() and not new_dir.exists():
-            live, unreadable = scan_live_sessions(old_dir)
-            if live or unreadable:
-                new_dir.symlink_to(old_dir.name)
-            else:
-                old_dir.rename(new_dir)
-                old_dir.symlink_to(new_dir.name)
-        set_profile_email(new_dir, new_email)
+            old_dir = self._session_dir(account_num, old_email)
+            new_dir = self._session_dir(account_num, new_email)
+            if old_dir.is_dir() and not old_dir.is_symlink() and not new_dir.exists():
+                live, unreadable = scan_live_sessions(old_dir)
+                if live or unreadable:
+                    new_dir.symlink_to(old_dir.name)
+                else:
+                    old_dir.rename(new_dir)
+                    old_dir.symlink_to(new_dir.name)
+            set_profile_email(new_dir, new_email)
 
-        record["email"] = new_email
-        data["lastUpdated"] = get_timestamp()
-        self._write_json(self.sequence_file, data)
+            record["email"] = new_email
+            data["lastUpdated"] = get_timestamp()
+            self._write_json(self.sequence_file, data)
 
-        self._store._delete_account_credentials(account_num, old_email)
-        old_config = self.configs_dir / f".claude-config-{account_num}-{old_email}.json"
-        old_config.unlink(missing_ok=True)
+            self._store._delete_account_credentials(account_num, old_email)
+            old_config = self.configs_dir / f".claude-config-{account_num}-{old_email}.json"
+            old_config.unlink(missing_ok=True)
 
-        store = MappingStore(self.backup_dir)
-        mappings = store.load()
-        moved = False
-        for entry in mappings.values():
-            if entry.get("email") == old_email and (entry.get("organizationUuid") or "") == org:
-                entry["email"] = new_email
-                moved = True
-        if moved:
-            store._write(mappings)
+            store = MappingStore(self.backup_dir)
+            mappings = store.load()
+            moved = False
+            for entry in mappings.values():
+                if entry.get("email") == old_email and (entry.get("organizationUuid") or "") == org:
+                    entry["email"] = new_email
+                    moved = True
+            if moved:
+                store._write(mappings)
 
         self._logger.info(f"Relabelled account {account_num}: {old_email} -> {new_email}")
         return account_num, old_email
@@ -2963,9 +2968,19 @@ class ClaudeAccountSwitcher:
         )
 
         session_dir = self._session_dir(account_num, email)
+        # A relabelled profile has two names, one a symlink to the other
+        # (``relabel_account``); claude may have run under either.
+        if session_dir.is_symlink():
+            delete_macos_keychain_entry(session_dir)
+            link, session_dir = session_dir, session_dir.resolve()
+            link.unlink()
         if session_dir.exists():
             delete_macos_keychain_entry(session_dir)
             shutil.rmtree(session_dir, ignore_errors=True)
+        for alias_link in session_dir.parent.glob(f"{account_num}-*"):
+            if alias_link.is_symlink() and not alias_link.exists():
+                delete_macos_keychain_entry(alias_link)
+                alias_link.unlink()
         # NOT under that `if`. The marker lives OUTSIDE the dir, so it
         # outlives it: `purge` removes profile dirs (`iterdir()` + `is_dir()`)
         # and leaves the dot-file beside them by design. Early-returning on

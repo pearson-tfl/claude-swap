@@ -5366,6 +5366,26 @@ class TestRelabelAccount:
         profile_config = json.loads((new_profile / ".claude.json").read_text())
         assert profile_config["oauthAccount"]["emailAddress"] == self.NEW
 
+    def test_remove_after_relabel_takes_both_folder_names(self, temp_home):
+        s, old_profile = self._seed()
+        s.relabel_account("3", self.NEW)
+
+        s.remove_account("3", assume_yes=True)
+
+        assert list(old_profile.parent.iterdir()) == []
+
+    def test_remove_after_live_relabel_takes_both_folder_names(self, temp_home):
+        s, old_profile = self._seed()
+        pid_file = old_profile / "sessions" / f"{os.getpid()}.json"
+        pid_file.parent.mkdir()
+        pid_file.write_text(json.dumps({"pid": os.getpid()}))
+        s.relabel_account("3", self.NEW)
+        pid_file.unlink()
+
+        s.remove_account("3", assume_yes=True)
+
+        assert list(old_profile.parent.iterdir()) == []
+
     def test_relabel_refuses_a_logged_in_account(self, temp_home, sample_sequence_data):
         s = ClaudeAccountSwitcher()
         s._setup_directories()
