@@ -1083,15 +1083,7 @@ class ClaudeAccountSwitcher:
             old_config = self.configs_dir / f".claude-config-{account_num}-{old_email}.json"
             old_config.unlink(missing_ok=True)
 
-            store = MappingStore(self.backup_dir)
-            mappings = store.load()
-            moved = False
-            for entry in mappings.values():
-                if entry.get("email") == old_email and (entry.get("organizationUuid") or "") == org:
-                    entry["email"] = new_email
-                    moved = True
-            if moved:
-                store._write(mappings)
+            MappingStore(self.backup_dir).rekey_account(old_email, org, new_email)
 
         self._logger.info(f"Relabelled account {account_num}: {old_email} -> {new_email}")
         return account_num, old_email

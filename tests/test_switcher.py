@@ -5386,6 +5386,15 @@ class TestRelabelAccount:
 
         assert list(old_profile.parent.iterdir()) == []
 
+    def test_relabel_completes_over_an_unreadable_profile_config(self, temp_home):
+        s, old_profile = self._seed()
+        (old_profile / ".claude.json").write_text("{not json")
+
+        s.relabel_account("3", self.NEW)
+
+        assert s._get_sequence_data()["accounts"]["3"]["email"] == self.NEW
+        assert s._read_account_credentials("3", self.OLD) == ""
+
     def test_relabel_refuses_a_logged_in_account(self, temp_home, sample_sequence_data):
         s = ClaudeAccountSwitcher()
         s._setup_directories()

@@ -659,7 +659,7 @@ class TestCLICommands:
         assert "No accounts" in result.stdout or "managed" in result.stdout.lower()
 
     def test_add_token_without_email_dispatches_with_none(self, temp_home: Path, capsys):
-        """--add-token without --email should dispatch with email=None (defaulted by switcher)."""
+        """--add-token without --email dispatches email=None; the switcher decides (an API key gets a placeholder, a setup-token is refused)."""
         from claude_swap.switcher import ClaudeAccountSwitcher
 
         with patch.object(

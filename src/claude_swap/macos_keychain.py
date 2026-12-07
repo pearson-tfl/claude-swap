@@ -136,7 +136,8 @@ def get_password(service: str, account: str) -> str | None:
 
     Raises :class:`KeychainError` on any other non-zero exit (locked / denied /
     unavailable) or a timeout, so a genuine miss is not confused with a transient
-    failure.
+    failure. Raises :class:`KeychainHomeError` when ``$HOME`` has no keychain
+    folder.
     """
     _require_user_keychains()
     try:
@@ -193,7 +194,8 @@ def set_password(service: str, account: str, password: str) -> None:
 
     Prefers ``security -i`` stdin so the secret stays out of argv; falls back to
     argv only for payloads that would overflow the stdin line buffer. Raises
-    :class:`KeychainError` on a non-zero exit or a timeout.
+    :class:`KeychainError` on a non-zero exit or a timeout, and
+    :class:`KeychainHomeError` when ``$HOME`` has no keychain folder.
     """
     _require_user_keychains()
     hex_value = password.encode("utf-8").hex()
@@ -238,7 +240,8 @@ def set_password(service: str, account: str, password: str) -> None:
 def delete_password(service: str, account: str) -> None:
     """Delete a generic-password item. rc 44 (already absent) counts as success.
 
-    Raises :class:`KeychainError` on any other non-zero exit or a timeout.
+    Raises :class:`KeychainError` on any other non-zero exit or a timeout, and
+    :class:`KeychainHomeError` when ``$HOME`` has no keychain folder.
     """
     _require_user_keychains()
     try:

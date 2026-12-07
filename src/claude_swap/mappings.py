@@ -98,6 +98,19 @@ class MappingStore:
             self._write(mappings)
         return len(doomed)
 
+    def rekey_account(self, email: str, org_uuid: str, new_email: str) -> int:
+        """Point every mapping for (email, org_uuid) at new_email. Return count."""
+        mappings = self.load()
+        org = org_uuid or ""
+        moved = 0
+        for entry in mappings.values():
+            if entry.get("email") == email and (entry.get("organizationUuid", "") or "") == org:
+                entry["email"] = new_email
+                moved += 1
+        if moved:
+            self._write(mappings)
+        return moved
+
     def resolve(self, cwd: str | Path) -> tuple[str, dict] | None:
         """Return (key, entry) of the longest mapped ancestor of ``cwd``.
 

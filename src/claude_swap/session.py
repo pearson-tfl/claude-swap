@@ -463,13 +463,20 @@ def set_profile_email(session_dir: Path, email: str) -> bool:
     as the logged-in account). Returns whether a config was rewritten.
 
     Takes the lock a claude running in this profile takes for its own
-    ``.claude.json`` writes, and rewrites the file atomically.
+    ``.claude.json`` writes, and rewrites the file atomically. An unreadable
+    config is left alone (like :func:`read_session_identity`), so a caller
+    mid-way through a relabel is never aborted by it.
     """
     config_path = session_dir / ".claude.json"
     if not config_path.is_file():
         return False
     with proper_lockfile(config_path.parent / (config_path.name + ".lock")):
-        config = json.loads(config_path.read_text(encoding="utf-8"))
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(config, dict):
+            return False
         oauth_account = config.get("oauthAccount")
         if not isinstance(oauth_account, dict):
             return False
