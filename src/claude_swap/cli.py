@@ -498,6 +498,30 @@ Examples:
         sys.exit(130)
 
 
+def _relabel_command(argv: list[str]) -> None:
+    """Handle `cswap relabel NUM|EMAIL NEW_EMAIL` (pre-dispatched like `alias`)."""
+    parser = argparse.ArgumentParser(
+        prog="cswap relabel",
+        description=(
+            "Give an account added from a setup-token its real email, "
+            "replacing a placeholder label everywhere cswap and Claude show it."
+        ),
+    )
+    parser.add_argument("account", metavar="NUM|EMAIL", help="Account to relabel")
+    parser.add_argument("new_email", metavar="EMAIL", help="The account's real email")
+    parser.add_argument("--debug", action="store_true", help="Enable debug logging")
+    args = parser.parse_args(argv)
+
+    try:
+        switcher = ClaudeAccountSwitcher(debug=args.debug)
+        _guard_root(switcher)
+        account_num, old_email = switcher.relabel_account(args.account, args.new_email)
+        print(f"{accent('Relabelled')} Account {account_num}: {old_email} -> {args.new_email}")
+    except ClaudeSwitchError as e:
+        error(f"Error: {e}")
+        sys.exit(1)
+
+
 def _alias_command(argv: list[str]) -> None:
     """Handle `cswap alias [NUM|EMAIL] [NAME] [--unset]`.
 
@@ -1011,6 +1035,9 @@ def main() -> None:
     if argv and argv[0] == "alias":
         _alias_command(argv[1:])
         return
+    if argv and argv[0] == "relabel":
+        _relabel_command(argv[1:])
+        return
     if argv and argv[0] == "swap":
         _swap_command(argv[1:])
         return
@@ -1053,6 +1080,7 @@ Commands:
   %(prog)s alias <num|email> <name>   set a short alias for an account
   %(prog)s alias <num|email> --unset  remove an account's alias
   %(prog)s alias                      list all aliases
+  %(prog)s relabel <num|email> <email> give a token account its real email
   %(prog)s swap <a> <b>               exchange two accounts' slot numbers
   %(prog)s move <a> <slot>            assign an account to a slot (swaps if taken)
   %(prog)s auto                       auto-switch when nearing rate limits
@@ -1138,10 +1166,9 @@ The original flag spellings (%(prog)s --switch, %(prog)s --list, ...) keep worki
         "--email",
         metavar="EMAIL",
         help=(
-            "Email address for the account. Optional with 'add-token'; "
-            "defaults to setup-token-{slot}@token.local (or "
-            "api-key-{slot}@token.local for API keys) since these tokens "
-            "carry no real email metadata."
+            "Email address of the account. Required with 'add-token' for a "
+            "setup-token, which carries no email metadata; an API key "
+            "defaults to api-key-{slot}@token.local."
         ),
     )
     parser.add_argument(

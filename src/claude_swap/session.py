@@ -458,6 +458,33 @@ def read_session_identity(session_dir: Path) -> tuple[str, str] | None:
     return email, oauth_account.get("organizationUuid") or ""
 
 
+def set_profile_email(session_dir: Path, email: str) -> bool:
+    """Rewrite the profile's ``oauthAccount.emailAddress`` (what Claude shows
+    as the logged-in account). Returns whether a config was rewritten.
+
+    Takes the lock a claude running in this profile takes for its own
+    ``.claude.json`` writes, and rewrites the file atomically. An unreadable
+    config is left alone (like :func:`read_session_identity`), so a caller
+    mid-way through a relabel is never aborted by it.
+    """
+    config_path = session_dir / ".claude.json"
+    if not config_path.is_file():
+        return False
+    with proper_lockfile(config_path.parent / (config_path.name + ".lock")):
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(config, dict):
+            return False
+        oauth_account = config.get("oauthAccount")
+        if not isinstance(oauth_account, dict):
+            return False
+        oauth_account["emailAddress"] = email
+        atomic_write_json(config_path, config)
+    return True
+
+
 def session_identity_drifted(session_dir: Path, email: str, org_uuid: str) -> bool:
     """Whether the profile is logged in as a *different* account than its slot.
 
@@ -1071,6 +1098,22 @@ class SessionManager:
         if not session_dir.is_dir():
             return
         self._sync_mcp_servers(session_dir, share)
+        # Un-sharing history under a running claude splits each of its
+        # sessions: it carries on in a fresh profile-local transcript. Keep
+        # the links until a launch finds the profile idle.
+        if (
+            not share_history
+            and any(name in self._read_manifest(session_dir / SHARE_MANIFEST)
+                    for name in HISTORY_ITEMS)
+            and not profile_is_quiescent(session_dir)
+        ):
+            share_history = True
+            print(
+                dimmed(
+                    "Keeping shared history: another session is using this "
+                    "profile — un-sharing on a launch when it is idle."
+                )
+            )
         # History links are POSIX-only (run() rejects the flag on Windows;
         # this also drops any links left by a POSIX→Windows profile move).
         if self.switcher.platform == Platform.WINDOWS:
@@ -1424,11 +1467,14 @@ class SessionManager:
     def _merge_history_into_source(src: Path, dest: Path) -> None:
         """Move the profile's own history at ``dest`` into ``src``.
 
-        Directories merge file-by-file (transcript filenames are UUIDs, so
-        collisions mean identical sessions — first writer wins and the
-        duplicate is dropped). ``history.jsonl`` merges by appending lines
-        not already present. ``dest`` is removed once empty; any failure
-        raises OSError and leaves remaining files in place for the next try.
+        Directories merge file-by-file. A transcript present on both sides is
+        one session split across them (it wrote to the shared copy, the profile
+        was un-shared, and it carried on in a fresh local file of the same
+        name), so its lines join the shared copy rather than being dropped as
+        a duplicate; any other colliding file keeps the shared copy.
+        ``history.jsonl`` merges the same way. ``dest`` is removed once empty;
+        any failure raises OSError and leaves remaining files in place for the
+        next try.
         """
         if dest.is_dir():
             _mkdir_private(src)
@@ -1439,27 +1485,34 @@ class SessionManager:
                     path.rmdir()  # children already moved (reverse walk)
                     continue
                 if target.exists():
+                    if path.suffix == ".jsonl":
+                        SessionManager._append_missing_lines(target, path)
                     path.unlink()
                     continue
                 _mkdir_private(target.parent)
                 shutil.move(str(path), str(target))
             dest.rmdir()
         else:
-            existing: set[str] = set()
-            if src.exists():
-                existing = set(src.read_text(encoding="utf-8").splitlines())
-            lines = [
-                line
-                for line in dest.read_text(encoding="utf-8").splitlines()
-                if line and line not in existing
-            ]
-            if lines:
-                src.parent.mkdir(parents=True, exist_ok=True)
-                if not src.exists():
-                    src.touch(mode=0o600)  # match Claude Code's history mode
-                with src.open("a", encoding="utf-8") as f:
-                    f.write("\n".join(lines) + "\n")
+            SessionManager._append_missing_lines(src, dest)
             dest.unlink()
+
+    @staticmethod
+    def _append_missing_lines(src: Path, dest: Path) -> None:
+        """Append to ``src`` each line of ``dest`` that ``src`` lacks."""
+        existing: set[str] = set()
+        if src.exists():
+            existing = set(src.read_text(encoding="utf-8").splitlines())
+        lines = [
+            line
+            for line in dest.read_text(encoding="utf-8").splitlines()
+            if line and line not in existing
+        ]
+        if lines:
+            src.parent.mkdir(parents=True, exist_ok=True)
+            if not src.exists():
+                src.touch(mode=0o600)  # match Claude Code's history mode
+            with src.open("a", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
 
     @staticmethod
     def _read_manifest(manifest_path: Path) -> list[str]:
