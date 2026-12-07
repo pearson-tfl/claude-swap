@@ -5274,60 +5274,16 @@ class TestAddAccountFromToken:
         data = switcher._get_sequence_data()
         assert data["sequence"] == [2, 5]
 
-    def test_default_email_when_omitted(self, temp_home, capsys):
-        """Omitting email should synthesize setup-token-{slot}@token.local."""
+    def test_setup_token_without_email_is_refused(self, temp_home):
+        """A setup-token carries no email, so the caller must supply the real
+        one: a synthesized ``setup-token-N@token.local`` label surfaced as the
+        account everywhere (statusline, session folder) and read as the wrong
+        login."""
         switcher = self._make_switcher(temp_home)
-        with patch.object(switcher, "_write_account_credentials"), \
-             patch.object(switcher, "_write_account_config"):
-            switcher.add_account_from_token("tok")
-
-        data = switcher._get_sequence_data()
-        assert data["accounts"]["1"]["email"] == "setup-token-1@token.local"
-        out = capsys.readouterr().out
-        assert "setup-token-1@token.local" in out
-
-    def test_default_email_with_explicit_slot(self, temp_home):
-        """Default email should derive from explicit --slot when one is given."""
-        switcher = self._make_switcher(temp_home)
-        with patch.object(switcher, "_write_account_credentials"), \
-             patch.object(switcher, "_write_account_config"):
+        with pytest.raises(ValidationError, match="--email"):
             switcher.add_account_from_token("tok", slot=7)
 
-        data = switcher._get_sequence_data()
-        assert data["accounts"]["7"]["email"] == "setup-token-7@token.local"
-
-    def test_default_email_writes_to_config_blob(self, temp_home):
-        """Defaulted email must propagate into the oauthAccount.emailAddress field."""
-        switcher = self._make_switcher(temp_home)
-        stored_config = None
-
-        def capture_config(num, email, cfg):
-            nonlocal stored_config
-            stored_config = cfg
-
-        with patch.object(switcher, "_write_account_credentials"), \
-             patch.object(switcher, "_write_account_config", side_effect=capture_config):
-            switcher.add_account_from_token("tok", slot=3)
-
-        cfg = json.loads(stored_config)
-        assert cfg["oauthAccount"]["emailAddress"] == "setup-token-3@token.local"
-
-    def test_default_email_unique_per_slot(self, temp_home):
-        """Two default-email registrations to different slots must coexist."""
-        switcher = self._make_switcher(temp_home)
-        with patch.object(switcher, "_write_account_credentials"), \
-             patch.object(switcher, "_write_account_config"):
-            switcher.add_account_from_token("tok-a", slot=4)
-        with patch.object(switcher, "_write_account_credentials"), \
-             patch.object(switcher, "_write_account_config"):
-            switcher.add_account_from_token("tok-b", slot=8)
-
-        data = switcher._get_sequence_data()
-        emails = {data["accounts"][n]["email"] for n in ("4", "8")}
-        assert emails == {
-            "setup-token-4@token.local",
-            "setup-token-8@token.local",
-        }
+        assert switcher._get_sequence_data()["accounts"] == {}
 
     def test_explicit_email_not_overridden_by_default(self, temp_home):
         """Explicit --email must win over the auto-default."""
@@ -5338,6 +5294,93 @@ class TestAddAccountFromToken:
 
         data = switcher._get_sequence_data()
         assert data["accounts"]["2"]["email"] == "me@example.com"
+
+
+class TestRelabelAccount:
+    """``relabel_account``: give a token slot its real email after the fact."""
+
+    OLD = "setup-token-3@token.local"
+    NEW = "susan@example.com"
+
+    def _seed(self):
+        from claude_swap.session import session_dir_for
+
+        s = ClaudeAccountSwitcher()
+        s.platform = Platform.LINUX
+        s._setup_directories()
+        s._init_sequence_file()
+        s.add_account_from_token("sk-ant-oat01-tok", email=self.OLD, slot=3)
+        s.set_alias("3", "susan")
+        profile = session_dir_for(s.backup_dir, "3", self.OLD)
+        profile.mkdir(parents=True)
+        (profile / ".claude.json").write_text(json.dumps({
+            "oauthAccount": {"emailAddress": self.OLD, "accountUuid": ""},
+            "numStartups": 4,
+        }))
+        return s, profile
+
+    def test_relabel_moves_every_email_keyed_record(self, temp_home):
+        from claude_swap.mappings import MappingStore
+        from claude_swap.session import session_dir_for
+
+        s, old_profile = self._seed()
+        MappingStore(s.backup_dir).set(temp_home / "proj", self.OLD, "")
+
+        s.relabel_account("susan", self.NEW)
+
+        record = s._get_sequence_data()["accounts"]["3"]
+        assert record["email"] == self.NEW
+        assert record["alias"] == "susan"
+        creds = json.loads(s._read_account_credentials("3", self.NEW))
+        assert creds["claudeAiOauth"]["accessToken"] == "sk-ant-oat01-tok"
+        assert s._read_account_credentials("3", self.OLD) == ""
+        config = json.loads(s._read_account_config("3", self.NEW))
+        assert config["oauthAccount"]["emailAddress"] == self.NEW
+        assert s._read_account_config("3", self.OLD) == ""
+        assert MappingStore(s.backup_dir).get(temp_home / "proj")["email"] == self.NEW
+
+        # Nothing runs in the profile, so the folder takes the new name and the
+        # old path stays a symlink for config that names it.
+        new_profile = session_dir_for(s.backup_dir, "3", self.NEW)
+        assert new_profile.is_dir() and not new_profile.is_symlink()
+        assert old_profile.is_symlink()
+        profile_config = json.loads((old_profile / ".claude.json").read_text())
+        assert profile_config["oauthAccount"]["emailAddress"] == self.NEW
+        assert profile_config["numStartups"] == 4
+
+    def test_relabel_leaves_a_live_profile_folder_in_place(self, temp_home):
+        from claude_swap.session import session_dir_for
+
+        s, old_profile = self._seed()
+        (old_profile / "sessions").mkdir()
+        (old_profile / "sessions" / f"{os.getpid()}.json").write_text(
+            json.dumps({"pid": os.getpid()})
+        )
+
+        s.relabel_account("3", self.NEW)
+
+        new_profile = session_dir_for(s.backup_dir, "3", self.NEW)
+        assert old_profile.is_dir() and not old_profile.is_symlink()
+        assert new_profile.is_symlink()
+        assert new_profile.resolve() == old_profile.resolve()
+        profile_config = json.loads((new_profile / ".claude.json").read_text())
+        assert profile_config["oauthAccount"]["emailAddress"] == self.NEW
+
+    def test_relabel_refuses_a_logged_in_account(self, temp_home, sample_sequence_data):
+        s = ClaudeAccountSwitcher()
+        s._setup_directories()
+        s._write_json(s.sequence_file, sample_sequence_data)
+
+        with pytest.raises(ValidationError, match="login"):
+            s.relabel_account("1", self.NEW)
+
+    def test_relabel_refuses_an_email_another_slot_holds(self, temp_home):
+        s, _ = self._seed()
+        s.add_account_from_token("sk-ant-oat01-other", email=self.NEW, slot=4)
+
+        with pytest.raises(ConfigError, match="slot 4"):
+            s.relabel_account("3", self.NEW)
+        assert s._get_sequence_data()["accounts"]["3"]["email"] == self.OLD
 
 
 class TestPurge:

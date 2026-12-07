@@ -458,6 +458,26 @@ def read_session_identity(session_dir: Path) -> tuple[str, str] | None:
     return email, oauth_account.get("organizationUuid") or ""
 
 
+def set_profile_email(session_dir: Path, email: str) -> bool:
+    """Rewrite the profile's ``oauthAccount.emailAddress`` (what Claude shows
+    as the logged-in account). Returns whether a config was rewritten.
+
+    Takes the lock a claude running in this profile takes for its own
+    ``.claude.json`` writes, and rewrites the file atomically.
+    """
+    config_path = session_dir / ".claude.json"
+    if not config_path.is_file():
+        return False
+    with proper_lockfile(config_path.parent / (config_path.name + ".lock")):
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        oauth_account = config.get("oauthAccount")
+        if not isinstance(oauth_account, dict):
+            return False
+        oauth_account["emailAddress"] = email
+        atomic_write_json(config_path, config)
+    return True
+
+
 def session_identity_drifted(session_dir: Path, email: str, org_uuid: str) -> bool:
     """Whether the profile is logged in as a *different* account than its slot.
 

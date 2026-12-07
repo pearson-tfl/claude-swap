@@ -1009,6 +1009,88 @@ class ClaudeAccountSwitcher:
         self._write_json(self.sequence_file, data)
         return account_num, normalized
 
+    def relabel_account(self, identifier: str, new_email: str) -> tuple[str, str]:
+        """Give a token slot its real email. Returns ``(account_num, old_email)``.
+
+        For slots added from a setup-token with a placeholder label: the token
+        has no profile scope, so cswap cannot learn the email itself. Moves
+        every email-keyed record — backup credential and config, sequence
+        record, directory mappings, and the session profile's folder name and
+        ``oauthAccount`` — to ``new_email``. A slot with a recorded account
+        uuid came from a login, which owns its email, and is refused.
+
+        The profile folder is renamed only when nothing runs in it, and the old
+        path is left as a symlink for config that names it. With a live claude
+        in it the folder stays put and the new name is a symlink to it, so the
+        running sessions keep their ``CLAUDE_CONFIG_DIR``.
+        """
+        from claude_swap.mappings import MappingStore
+        from claude_swap.session import scan_live_sessions, set_profile_email
+
+        self._refuse_session_shell()
+        if not self._validate_email(new_email):
+            raise ValidationError(f"Invalid email format: {new_email}")
+        self._get_sequence_data_migrated()
+        account_num = self._resolve_account_identifier(identifier)
+        data = self._get_sequence_data() or {}
+        record = data.get("accounts", {}).get(account_num or "")
+        if not record:
+            raise AccountNotFoundError(
+                f"No account found with identifier: {identifier}"
+            )
+        old_email = record.get("email", "")
+        org = record.get("organizationUuid", "") or ""
+        if (record.get("uuid") or "").strip():
+            raise ValidationError(
+                f"Account {account_num} came from a login, which sets its email; "
+                "only token accounts can be relabelled"
+            )
+        if new_email == old_email:
+            return account_num, old_email
+        holder = self._find_account_slot(data, new_email, org)
+        if holder is not None:
+            raise ConfigError(f"{new_email} is already account slot {holder}")
+
+        # New-keyed copies first, old ones dropped last: an interruption
+        # leaves a duplicate, never a slot with no credential.
+        credentials = self._read_account_credentials(account_num, old_email)
+        config = json.loads(self._read_account_config(account_num, old_email) or "{}")
+        config.setdefault("oauthAccount", {})["emailAddress"] = new_email
+        self._store._write_account_credentials(account_num, new_email, credentials)
+        self._write_account_config(account_num, new_email, json.dumps(config))
+
+        old_dir = self._session_dir(account_num, old_email)
+        new_dir = self._session_dir(account_num, new_email)
+        if old_dir.is_dir() and not old_dir.is_symlink() and not new_dir.exists():
+            live, unreadable = scan_live_sessions(old_dir)
+            if live or unreadable:
+                new_dir.symlink_to(old_dir.name)
+            else:
+                old_dir.rename(new_dir)
+                old_dir.symlink_to(new_dir.name)
+        set_profile_email(new_dir, new_email)
+
+        record["email"] = new_email
+        data["lastUpdated"] = get_timestamp()
+        self._write_json(self.sequence_file, data)
+
+        self._store._delete_account_credentials(account_num, old_email)
+        old_config = self.configs_dir / f".claude-config-{account_num}-{old_email}.json"
+        old_config.unlink(missing_ok=True)
+
+        store = MappingStore(self.backup_dir)
+        mappings = store.load()
+        moved = False
+        for entry in mappings.values():
+            if entry.get("email") == old_email and (entry.get("organizationUuid") or "") == org:
+                entry["email"] = new_email
+                moved = True
+        if moved:
+            store._write(mappings)
+
+        self._logger.info(f"Relabelled account {account_num}: {old_email} -> {new_email}")
+        return account_num, old_email
+
     def unset_alias(self, identifier: str) -> str:
         """Clear the alias for the account matching identifier.
 
@@ -3751,10 +3833,9 @@ class ClaudeAccountSwitcher:
         Args:
             token: Raw OAuth setup-token or ``sk-ant-api…`` key, or ``"-"`` to read
                    one line from stdin, or ``""`` to prompt securely via getpass.
-            email: Email address to associate with the account. When omitted,
-                   defaults to ``setup-token-{slot}@token.local`` (or
-                   ``api-key-{slot}@token.local`` for API keys) since these tokens
-                   carry no real email metadata.
+            email: Email address of the account. Required for a setup-token
+                   (it carries no email metadata); an API key defaults to
+                   ``api-key-{slot}@token.local``.
             slot:  Slot number to use; auto-assigned when ``None``.
             assume_yes: Skip the occupied-slot overwrite prompt (callers with
                    their own confirmation UI, e.g. the TUI, confirm first).
@@ -3780,14 +3861,21 @@ class ClaudeAccountSwitcher:
         self._init_sequence_file()
         self._migrate_org_fields()
 
-        # Synthesize a placeholder email when one isn't provided. These tokens
-        # have no real email metadata, so requiring users to invent one is
-        # noise; the slot number gives every default account a unique key.
+        # A setup-token belongs to a real claude.ai account, but carries no
+        # email and has inference scope only, so the profile endpoint cannot
+        # recover it later: a placeholder would label the account (statusline,
+        # session folder) for its whole life. A managed API key has no account
+        # email at all, so it keeps a slot-unique placeholder.
         if not email:
+            if not is_api_key:
+                raise ValidationError(
+                    "A setup-token needs the account's email: pass "
+                    "--email you@example.com (fix an existing slot with "
+                    "'cswap relabel NUM EMAIL')"
+                )
             if slot is None:
                 slot = self._get_next_account_number()
-            label = "api-key" if is_api_key else "setup-token"
-            email = f"{label}-{slot}@token.local"
+            email = f"api-key-{slot}@token.local"
 
         # Don't silently overwrite/convert an existing account of the other kind:
         # identity is matched on (email, org) only, so an api-key and an OAuth

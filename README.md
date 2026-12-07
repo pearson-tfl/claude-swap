@@ -346,15 +346,18 @@ flow first — useful on headless servers or when receiving a token from another
 machine — register it directly. The token type is auto-detected:
 
 ```bash
-cswap add-token sk-ant-oat01-...             # OAuth setup-token
-cswap add-token sk-ant-api03-...             # managed API key
-cswap add-token sk-ant-oat01-... --slot 3
-cswap add-token - --slot 3                   # read token from stdin
-cswap add-token --email user@example.com     # optional label override
+cswap add-token sk-ant-oat01-... --email user@example.com   # OAuth setup-token
+cswap add-token sk-ant-api03-...                            # managed API key
+cswap add-token - --email user@example.com --slot 3         # read token from stdin
+cswap relabel 3 user@example.com                            # fix an existing slot's email
 ```
 
-`--email` is optional; omitted values use `setup-token-{slot}@token.local`
-(or `api-key-{slot}@token.local` for API keys). No Anthropic API calls are made.
+A setup-token carries no email and cannot look one up, so `--email` (the
+account's real address) is required for it; an API key without one is labelled
+`api-key-{slot}@token.local`. No Anthropic API calls are made. `relabel` moves a
+token slot's stored credential, config, directory mappings and session profile
+to a new email; a profile with Claude running in it keeps its folder, and the
+new folder name is a symlink to it.
 
 **API-key accounts.** An `sk-ant-api...` value registers a managed API-key account
 (the kind Claude Code uses after `/login` with a key) rather than an OAuth

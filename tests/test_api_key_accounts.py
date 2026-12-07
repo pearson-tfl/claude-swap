@@ -114,10 +114,10 @@ class TestAddTokenApiKey:
 
     def test_setup_token_stays_oauth(self, temp_home: Path):
         s = _linux_switcher()
-        s.add_account_from_token("sk-ant-oat01-abc")
+        s.add_account_from_token("sk-ant-oat01-abc", email="me@example.com")
         assert s._account_kind("1") == "oauth"
         email = s._get_sequence_data()["accounts"]["1"]["email"]
-        assert email == "setup-token-1@token.local"
+        assert email == "me@example.com"
         blob = json.loads(s._read_account_credentials("1", email))
         assert blob["claudeAiOauth"]["accessToken"] == "sk-ant-oat01-abc"
 
@@ -269,7 +269,7 @@ class TestStrategyBehaviour:
         self, temp_home: Path, monkeypatch
     ):
         s = _linux_switcher()
-        s.add_account_from_token("sk-ant-oat01-x", slot=1)  # OAuth, switchable
+        s.add_account_from_token("sk-ant-oat01-x", email="me@example.com", slot=1)  # OAuth, switchable
         s.add_account_from_token(API_KEY, slot=2)  # API key, switchable
         # Current OAuth account (1) is fully exhausted; the only other account is
         # the no-quota API key. `best` must stay put rather than burn API credits.
