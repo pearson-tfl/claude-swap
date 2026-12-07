@@ -37,6 +37,9 @@ from __future__ import annotations
 
 import os
 import subprocess
+from pathlib import Path
+
+from claude_swap.exceptions import ClaudeSwitchError
 
 # ``security -i`` reads stdin with a 4096-byte fgets() buffer (BUFSIZ on darwin).
 # A command line longer than this is truncated mid-argument: it fails to write
@@ -71,6 +74,30 @@ class KeychainError(Exception):
 # tuple — never bare ``Exception`` — keeps a real bug loud instead of silently
 # routing to the file backend mid-invocation.
 KEYCHAIN_ERRORS = (KeychainError, subprocess.TimeoutExpired, OSError)
+
+
+class KeychainHomeError(ClaudeSwitchError):
+    """``$HOME`` has no keychain folder, so no ``security`` call is made.
+
+    Deliberately outside :data:`KEYCHAIN_ERRORS`: this is a refusal, not a
+    "Keychain unusable, fall back to the file" signal.
+    """
+
+
+def _require_user_keychains() -> None:
+    """Refuse a ``security`` call when ``$HOME`` is not a macOS user home.
+
+    ``security`` finds the user's keychains under ``$HOME``. With a throwaway
+    HOME it finds none and macOS puts a "Keychain Not Found" dialog on the
+    desktop for every call (seen 7 Dec 2026 from a temp-HOME cswap run).
+    """
+    keychains = Path.home() / "Library" / "Keychains"
+    if not keychains.is_dir():
+        raise KeychainHomeError(
+            f"No keychain folder at {keychains}: HOME is not a macOS user "
+            "home, so cswap will not call the Keychain (macOS would show a "
+            "'Keychain Not Found' dialog). Run with your real HOME."
+        )
 
 
 def keychain_account_name() -> str:
@@ -109,8 +136,10 @@ def get_password(service: str, account: str) -> str | None:
 
     Raises :class:`KeychainError` on any other non-zero exit (locked / denied /
     unavailable) or a timeout, so a genuine miss is not confused with a transient
-    failure.
+    failure. Raises :class:`KeychainHomeError` when ``$HOME`` has no keychain
+    folder.
     """
+    _require_user_keychains()
     try:
         result = subprocess.run(
             [_SECURITY, "find-generic-password", "-a", account, "-w", "-s", service],
@@ -145,6 +174,10 @@ def item_exists(service: str, account: str) -> bool:
     capability cache (a timeout here means "couldn't tell", not "Keychain works").
     """
     try:
+        _require_user_keychains()
+    except KeychainHomeError:
+        return False
+    try:
         result = subprocess.run(
             [_SECURITY, "find-generic-password", "-a", account, "-s", service],
             capture_output=True,
@@ -161,8 +194,10 @@ def set_password(service: str, account: str, password: str) -> None:
 
     Prefers ``security -i`` stdin so the secret stays out of argv; falls back to
     argv only for payloads that would overflow the stdin line buffer. Raises
-    :class:`KeychainError` on a non-zero exit or a timeout.
+    :class:`KeychainError` on a non-zero exit or a timeout, and
+    :class:`KeychainHomeError` when ``$HOME`` has no keychain folder.
     """
+    _require_user_keychains()
     hex_value = password.encode("utf-8").hex()
     # `-X` passes the value as hex, avoiding any escaping issues for the secret.
     command = (
@@ -205,8 +240,10 @@ def set_password(service: str, account: str, password: str) -> None:
 def delete_password(service: str, account: str) -> None:
     """Delete a generic-password item. rc 44 (already absent) counts as success.
 
-    Raises :class:`KeychainError` on any other non-zero exit or a timeout.
+    Raises :class:`KeychainError` on any other non-zero exit or a timeout, and
+    :class:`KeychainHomeError` when ``$HOME`` has no keychain folder.
     """
+    _require_user_keychains()
     try:
         result = subprocess.run(
             [_SECURITY, "delete-generic-password", "-a", account, "-s", service],

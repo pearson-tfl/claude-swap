@@ -66,7 +66,7 @@ class TokenForm:
 
 
 class AddTokenModal(ModalScreen["TokenForm | None"]):
-    """Collects a setup-token/API key, optional email label, optional slot.
+    """Collects a setup-token/API key, its account email, optional slot.
 
     ←/→ only reach the screen when a Button is focused (a focused Input
     consumes them for cursor movement), so they safely double as button
@@ -88,7 +88,7 @@ class AddTokenModal(ModalScreen["TokenForm | None"]):
                 classes="modal-body",
             )
             yield Input(password=True, placeholder="token (required)", id="token")
-            yield Input(placeholder="email label (optional)", id="email")
+            yield Input(placeholder="account email (required for a setup-token)", id="email")
             yield Input(placeholder="slot number (optional)", id="slot", type="integer")
             yield Static("", id="form-error", classes="form-error")
             with Horizontal(classes="modal-buttons"):

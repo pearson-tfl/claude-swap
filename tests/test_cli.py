@@ -659,7 +659,7 @@ class TestCLICommands:
         assert "No accounts" in result.stdout or "managed" in result.stdout.lower()
 
     def test_add_token_without_email_dispatches_with_none(self, temp_home: Path, capsys):
-        """--add-token without --email should dispatch with email=None (defaulted by switcher)."""
+        """--add-token without --email dispatches email=None; the switcher decides (an API key gets a placeholder, a setup-token is refused)."""
         from claude_swap.switcher import ClaudeAccountSwitcher
 
         with patch.object(
@@ -1392,6 +1392,33 @@ class TestMapCommand:
                 cli._map_command(["2", str(temp_home)])
         assert exc.value.code == 1
         assert "root" in capsys.readouterr().err
+
+
+class TestRelabelCommand:
+    """`cswap relabel NUM|EMAIL EMAIL` — give a token slot its real email."""
+
+    def test_relabel_by_alias(self, temp_home, capsys):
+        switcher = ClaudeAccountSwitcher()
+        switcher._setup_directories()
+        switcher._init_sequence_file()
+        switcher.add_account_from_token(
+            "sk-ant-oat01-tok", email="setup-token-2@token.local", slot=2
+        )
+        switcher.set_alias("2", "susan")
+
+        with patch("os.geteuid", return_value=1000, create=True):
+            cli._relabel_command(["susan", "susan@example.com"])
+
+        data = ClaudeAccountSwitcher()._get_sequence_data()
+        assert data["accounts"]["2"]["email"] == "susan@example.com"
+        assert "setup-token-2@token.local -> susan@example.com" in capsys.readouterr().out
+
+    def test_relabel_unknown_account_exits_1(self, temp_home, capsys):
+        ClaudeAccountSwitcher()._setup_directories()
+        with patch("os.geteuid", return_value=1000, create=True), \
+             pytest.raises(SystemExit) as exc:
+            cli._relabel_command(["9", "susan@example.com"])
+        assert exc.value.code == 1
 
 
 class TestAliasCommand:
