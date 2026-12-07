@@ -1947,17 +1947,20 @@ class TestShareHistoryPosix:
         # And the profile now links to the shared copy.
         assert (session_dir / "projects").readlink() == merged
 
-    def test_merge_collision_keeps_target(self, history_setup):
+    def test_merge_joins_a_transcript_split_across_both(self, history_setup):
+        """A session that wrote to the shared copy until the profile was
+        un-shared, then kept writing to a fresh profile-local file of the same
+        name: the merge must keep the later lines, not drop them as a copy."""
         source, session_dir, mgr = history_setup
         proj = session_dir / "projects" / "-home-user-app"
         proj.mkdir(parents=True)
-        (proj / "aaa.jsonl").write_text("profile-duplicate\n")
+        (proj / "aaa.jsonl").write_text("main-a\nlater-1\nlater-2\n")
 
         mgr._sync_sharing(session_dir, share=True, share_history=True)
 
         assert (
             source / "projects" / "-home-user-app" / "aaa.jsonl"
-        ).read_text() == "main-a\n"
+        ).read_text() == "main-a\nlater-1\nlater-2\n"
         assert (session_dir / "projects").is_symlink()
 
     def test_merge_deferred_while_profile_live(self, history_setup, monkeypatch):
@@ -1975,6 +1978,23 @@ class TestShareHistoryPosix:
         assert (session_dir / "projects" / "x.jsonl").read_text() == "live\n"
         manifest = json.loads((session_dir / SHARE_MANIFEST).read_text())
         assert "projects" not in manifest["items"]
+
+    def test_toggle_off_keeps_links_while_profile_live(self, history_setup, monkeypatch):
+        """A launch without --share-history must not pull the history links
+        out from under sessions still running in the profile: they would carry
+        on in fresh profile-local transcripts, splitting each session in two."""
+        source, session_dir, mgr = history_setup
+        mgr._sync_sharing(session_dir, share=True, share_history=True)
+        monkeypatch.setattr(
+            session_mod, "scan_live_sessions", lambda _dir: ([object()], 0)
+        )
+
+        mgr._sync_sharing(session_dir, share=True, share_history=False)
+
+        assert (session_dir / "projects").readlink() == source / "projects"
+        assert (session_dir / "history.jsonl").readlink() == source / "history.jsonl"
+        manifest = json.loads((session_dir / SHARE_MANIFEST).read_text())
+        assert {"projects", "history.jsonl"} <= set(manifest["items"])
 
     def test_toggle_off_removes_links_keeps_data(self, history_setup):
         source, session_dir, mgr = history_setup

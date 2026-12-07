@@ -22,6 +22,34 @@ from claude_swap import macos_keychain
 pytestmark = pytest.mark.no_keychain_fake
 
 
+@pytest.fixture(autouse=True)
+def user_keychains_folder():
+    """The isolated test HOME passes the no-keychain-HOME guard."""
+    from pathlib import Path
+
+    (Path.home() / "Library" / "Keychains").mkdir(parents=True, exist_ok=True)
+
+
+@pytest.mark.parametrize("call", [
+    lambda: macos_keychain.get_password("svc", "acct"),
+    lambda: macos_keychain.set_password("svc", "acct", "secret"),
+    lambda: macos_keychain.delete_password("svc", "acct"),
+])
+def test_home_without_keychains_refuses_before_security_runs(tmp_path, monkeypatch, call):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    with patch("claude_swap.macos_keychain.subprocess.run") as run:
+        with pytest.raises(macos_keychain.KeychainHomeError, match="real HOME"):
+            call()
+    run.assert_not_called()
+
+
+def test_home_without_keychains_item_exists_is_false_without_security(tmp_path, monkeypatch):
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    with patch("claude_swap.macos_keychain.subprocess.run") as run:
+        assert macos_keychain.item_exists("svc", "acct") is False
+    run.assert_not_called()
+
+
 def _completed(returncode: int, stdout: str = "", stderr: str = ""):
     return subprocess.CompletedProcess(
         args=["security"], returncode=returncode, stdout=stdout, stderr=stderr
