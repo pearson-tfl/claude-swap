@@ -70,16 +70,22 @@ agent could reliably read its own account.
 
 New leaf module `claude_swap/identity.py`:
 
-- `attribute_credential` compares refresh-token fingerprints against the backups
-  cswap already holds. A match is **proof**, not inference: the fingerprint
-  survives access-token rotation and no two accounts share one.
+- `attribute_credential` requires exactly one canonical backup to match by
+  exact access token or credential-lineage fingerprint. A unique match is
+  **proof**, not inference. Refresh-token fingerprints survive access-token
+  rotation; without a refresh token the lineage fingerprint hashes the whole
+  blob, so unrelated metadata can differ despite equal access tokens (#7156).
+  The exact-token comparison handles that case without changing the lineage
+  fingerprints used by refresh/CAS. Duplicate or conflicting matches across
+  either kind of evidence are `unverified`, with no slot or email chosen.
 - `read_profile_account` reconciles the two sources and returns a verdict.
   Absence of a match is `unverified`, never agreement — calling it agreement
   would reinstate the silent wrong answer the module exists to remove. A
   degraded Keychain read, a managed API key, a missing credential and a
   logged-out profile each get their own verdict rather than being collapsed.
 - The default is strictly offline. The network probe resolves only a credential
-  no backup matches, and only when asked.
+  no backup matches, and only when asked. It never chooses among ambiguous
+  canonical bindings, even with `--verify`.
 - Nothing beyond a hash touches credential material, so the result is safe in a
   log, a ticket or a pane.
 

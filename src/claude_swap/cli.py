@@ -275,11 +275,11 @@ def _whoami_command(argv: list[str]) -> None:
     inherits it. Nothing in cswap answered "do these two agree?", which is why
     an agent could not reliably read its own account.
 
-    Offline by default: the attribution compares refresh-token fingerprints
-    against the backups cswap already holds, which is proof rather than
-    inference. ``--verify`` adds a profile probe for a credential that matches
-    no stored backup, and only for that case — a fingerprint match is already
-    proof, and re-asking the server would let a network failure downgrade it.
+    Offline by default: exact access tokens or credential-lineage fingerprints
+    are compared against canonical backups. Exactly one matching slot proves
+    ownership; several leave the binding unverified rather than choosing the
+    first. ``--verify`` adds a profile probe only when no backup matches, never
+    to resolve an ambiguous binding or re-ask an already proven one.
 
     Prints emails and profile metadata only. No token, no fingerprint and no
     file bytes, so the output is safe in a log or a ticket.
