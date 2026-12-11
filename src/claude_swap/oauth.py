@@ -630,9 +630,12 @@ def fetch_usage(access_token: str) -> dict | None:
 # `consume-busy` belongs here for a reason the other two make obvious only in
 # hindsight: the retry re-enters the same gate, finds it still held, and the
 # distinct kind arrives as generic "refresh-failed" — hiding it, and spending a
-# guaranteed 401 per pass to learn nothing.
+# guaranteed 401 per pass to learn nothing. `live-profile-material` is consume's
+# same-family recheck (AHR #7171 / D10): collapsing it hid the TOKEN_EXPIRED
+# deferral behind "refresh-failed".
 _DETERMINISTIC_REFRESH_ERRORS = (
     "store-unmirrored", "invalid_client", "consume-busy", "stash-unreadable",
+    "live-profile-material",
 )
 
 

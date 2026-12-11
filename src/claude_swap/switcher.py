@@ -195,6 +195,10 @@ ERROR_NOTES = {
         "this slot's stashed successor is unreadable — unlock the keychain "
         "or fix the file, then retry; `cswap unclaimed` inspects it"
     ),
+    "live-profile-material": (
+        "live session holds this family's credential — refresh deferred "
+        "this pass"
+    ),
 }
 
 # Which stored source carried the struck refresh-token generation. Internal to
@@ -2198,6 +2202,7 @@ class ClaudeAccountSwitcher:
     ) -> "oauth.RefreshOutcome":
         """Body of ``consume_backup_grant``; caller holds the consume lock."""
         from claude_swap.session import (
+            _may_have_credential_material,
             is_session_stale,
             read_session_credentials,
             session_dir_for,
@@ -2281,8 +2286,26 @@ class ClaudeAccountSwitcher:
                     .get("organizationUuid", "")
                     or ""
                 )
+                sdir = session_dir_for(self.backup_dir, account_num, email)
+                if self._live_session_pids(account_num, email):
+                    # D10 may call consume while a pid is live and the
+                    # profile looked empty. Recheck after the consume-lock
+                    # wait: if the live claude wrote THIS slot's material,
+                    # consuming the backup would race that family. A profile
+                    # re-pointed at another account is not this family —
+                    # the backup remains the right grant (existing drift
+                    # path).
+                    if (
+                        _may_have_credential_material(sdir)
+                        and not session_identity_drifted(sdir, email, org_uuid)
+                    ):
+                        self._logger.info(
+                            "Account %s's live profile now holds credential "
+                            "material; deferring the refresh.",
+                            account_num,
+                        )
+                        return oauth.RefreshOutcome(None, "live-profile-material")
                 if not self._live_session_pids(account_num, email):
-                    sdir = session_dir_for(self.backup_dir, account_num, email)
                     profile = read_session_credentials(sdir)
                     if (
                         profile
@@ -4967,6 +4990,7 @@ class ClaudeAccountSwitcher:
             return self._fetch_active_usage(str(num), email, creds, org_uuid)
 
         from claude_swap.session import (
+            _may_have_credential_material,
             read_session_credentials,
             session_identity_drifted,
         )
@@ -5027,17 +5051,28 @@ class ClaudeAccountSwitcher:
             # No profile credential to read (wiped under the session, or
             # unreadable): the backup copy serves read-only, and once the
             # live claude has rotated past it the server refuses it for
-            # good. An expired copy is known refused without asking.
+            # good. An expired copy is known refused without asking — unless
+            # the profile has no stored credential at all. Then the live
+            # process cannot refresh either, and TOKEN_EXPIRED's "retries
+            # automatically" never recovers (AHR #7171). Consume the backup
+            # instead so a dead grant surfaces as invalid_grant.
             backup_oauth = oauth.extract_oauth_data(creds) or {}
             if oauth.is_oauth_token_expired(backup_oauth.get("expiresAt")):
-                return FetchRecord(sentinel=USAGE_TOKEN_EXPIRED)
-            return self._read_only_fetch(str(num), email, creds, rejected_fp)
+                if _may_have_credential_material(session_dir):
+                    return FetchRecord(sentinel=USAGE_TOKEN_EXPIRED)
+            else:
+                return self._read_only_fetch(str(num), email, creds, rejected_fp)
 
         outcome = oauth.try_fetch_usage_for_account(
             str(num), email, creds,
             is_active=False,
             refresh_via=self.consume_backup_grant,
         )
+        if outcome.error == "live-profile-material":
+            # Consume rechecked after its lock wait: the live profile now
+            # holds this slot's family. That is the old TOKEN_EXPIRED
+            # deferral, not a failed refresh (AHR #7171 / D10).
+            return FetchRecord(sentinel=USAGE_TOKEN_EXPIRED)
         return FetchRecord(
             usage=outcome.usage,
             error=outcome.error,

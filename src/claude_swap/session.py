@@ -293,20 +293,23 @@ def _may_have_credential_material(session_dir: Path) -> bool:
     """Whether a profile's credential material is anything but definitely absent.
 
     Existence test for the validation-timeout fallback, not a read: ``False``
-    only when every store is *positively* empty — no readable plaintext seed
+    only when every store is *positively* empty — no plaintext seed file
     and (on macOS) a keychain miss claude itself signals with rc 44. An
-    unreadable keychain — locked, denied, ``security`` timing out under the
-    same load that timed out the probe — is indeterminate, and leans present:
-    the profile may hold the freshest generation of the account's token
-    family, and re-bootstrapping over it would start by deleting that entry.
+    unreadable store — plaintext ``PermissionError``, a locked or denied
+    keychain, ``security`` timing out under the same load that timed out
+    the probe — is indeterminate, and leans present: the profile may hold
+    the freshest generation of the account's token family, and
+    re-bootstrapping over it would start by deleting that entry.
     ``read_session_credentials`` is unsuitable here by design — its
     error-to-plaintext fallback erases exactly this distinction.
     """
     try:
         if (session_dir / ".credentials.json").read_text(encoding="utf-8"):
             return True
+    except FileNotFoundError:
+        pass  # no seed file — the keychain may still hold the material
     except (OSError, ValueError):
-        pass  # no readable seed — the keychain may still hold the material
+        return True  # unreadable seed is not absent: preserve the profile
     if Platform.detect() != Platform.MACOS:
         return False
     for service in _keychain_services(str(session_dir)):

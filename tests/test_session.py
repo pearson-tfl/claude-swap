@@ -719,6 +719,65 @@ class TestIsSessionValid:
         self._probe_times_out(monkeypatch)
         assert not manager._is_session_valid(tmp_path, ACCOUNT_EMAIL, ORG_UUID)
 
+    def test_unreadable_plaintext_seed_leans_present_on_linux(
+        self, tmp_path, monkeypatch
+    ):
+        """PermissionError on the seed is indeterminate, not a miss.
+
+        Swallowing OSError then returning False off macOS would let D10
+        consume a backup over a profile that may still hold the live token
+        family (AHR #7171 / PR #7).
+        """
+        tmp_path.mkdir(exist_ok=True)
+        seed = tmp_path / ".credentials.json"
+        seed.write_text("{}\n", encoding="utf-8")
+        orig = Path.read_text
+
+        def fake(self, *args, **kwargs):
+            if self == seed:
+                raise PermissionError("denied")
+            return orig(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", fake)
+        monkeypatch.setattr(
+            Platform, "detect", classmethod(lambda cls: Platform.LINUX)
+        )
+        assert session_mod._may_have_credential_material(tmp_path) is True
+
+    def test_unreadable_plaintext_seed_leans_present_when_keychain_misses(
+        self, tmp_path, monkeypatch, macos_platform
+    ):
+        """Same preservation when the keychain then reports a miss."""
+        tmp_path.mkdir(exist_ok=True)
+        seed = tmp_path / ".credentials.json"
+        seed.write_text("{}\n", encoding="utf-8")
+        orig = Path.read_text
+
+        def fake(self, *args, **kwargs):
+            if self == seed:
+                raise PermissionError("denied")
+            return orig(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", fake)
+        monkeypatch.setattr(
+            session_mod.macos_keychain, "get_password", lambda *a, **k: None
+        )
+        monkeypatch.setattr(
+            session_mod, "_keychain_services", lambda p: ["svc"]
+        )
+        assert session_mod._may_have_credential_material(tmp_path) is True
+
+    def test_undecodable_plaintext_seed_leans_present_on_linux(
+        self, tmp_path, monkeypatch
+    ):
+        """A nonempty seed that cannot be decoded is not a positive empty."""
+        tmp_path.mkdir(exist_ok=True)
+        (tmp_path / ".credentials.json").write_bytes(b"\xff")
+        monkeypatch.setattr(
+            Platform, "detect", classmethod(lambda cls: Platform.LINUX)
+        )
+        assert session_mod._may_have_credential_material(tmp_path) is True
+
     def test_probe_timeout_still_rejects_drifted_identity(
         self, manager, tmp_path, monkeypatch
     ):
@@ -1858,13 +1917,15 @@ class TestGuards:
         self, seeded_switcher, monkeypatch
     ):
         """cswap --list must not proactively refresh an account that is live in
-        a session — rotating the backup copy's token could invalidate the
-        session's copy."""
+        a session while that profile may still hold the token family —
+        rotating the backup copy's token could invalidate the session's copy.
+        An empty profile (no stored credential) is D10 / AHR #7171 and is
+        covered in TestFetchAccountUsageSessionProfile."""
         session_dir = session_dir_for(
             seeded_switcher.backup_dir, ACCOUNT_NUM, ACCOUNT_EMAIL
         )
-        # Unexpired, so the read-only request is made; an expired copy under
-        # a live session is not requested at all.
+        # Unexpired, so the read-only request is made. An expired copy under
+        # a live session still holding material is not requested at all.
         seeded_switcher._write_account_credentials(
             ACCOUNT_NUM, ACCOUNT_EMAIL, ROTATED_CREDS
         )
