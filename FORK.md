@@ -328,7 +328,7 @@ Found on this estate, AHR #7171: Mac login 4 showed `token expired — refresh d
 
 When `_may_have_credential_material` is false, the idle fetch now consumes the backup grant instead of returning the sentinel. A live grant recovers; `invalid_grant` surfaces as the store's dead-token state instead of an automatic retry. A profile that may still hold material keeps the old deferral, so a live Claude that will refresh on its next call is not raced.
 
-Files: `src/claude_swap/switcher.py`, `tests/test_switcher.py`, `tests/test_session.py`.
+Files: `src/claude_swap/switcher.py`, `tests/test_switcher.py`, `tests/test_session.py`, `README.md`.
 
 ## What this fork deliberately does not do
 
