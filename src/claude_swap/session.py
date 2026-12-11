@@ -46,7 +46,7 @@ import tempfile
 import time
 import unicodedata
 from pathlib import Path
-from typing import TYPE_CHECKING, NoReturn
+from typing import TYPE_CHECKING, NoReturn, NamedTuple
 
 from claude_swap import macos_keychain
 from claude_swap.claude_binary import resolve_claude_binary
@@ -568,6 +568,15 @@ def _dead_copy_error(account_num: str, email: str, session_dir: Path) -> Session
     )
 
 
+class PreparedLaunch(NamedTuple):
+    """The resolved launch, shared by normal exec and profile discovery."""
+
+    binary: str
+    account_number: str
+    config_dir: str
+    env: dict[str, str]
+
+
 class SessionManager:
     """Bootstraps per-account session profiles and launches Claude into them."""
 
@@ -594,6 +603,23 @@ class SessionManager:
         and a session on the default login is the one thing an account
         switch can later pull out from under it.
         """
+        prepared = self.prepare(identifier, share, share_history, require_session)
+        print(f"{accent('Launching')} Account-{prepared.account_number}")
+        self._exec(prepared.binary, claude_args, env=prepared.env)
+
+    def prepare(
+        self,
+        identifier: str,
+        share: bool = True,
+        share_history: bool = False,
+        require_session: bool = False,
+    ) -> PreparedLaunch:
+        """Resolve and prepare exactly the profile run() would launch.
+
+        No alternate executable is accepted and no global login is switched.
+        A caller must still verify authentication before trusting a prepared
+        profile: preparation is not a model request or a sign-in guarantee.
+        """
         claude_bin = resolve_claude_binary()
         if share_history and self.switcher.platform == Platform.WINDOWS:
             raise SessionError(
@@ -604,7 +630,7 @@ class SessionManager:
 
         account_num, email, org_uuid = self.switcher.resolve_account(identifier)
         # Guard before the same-account direct-launch fast path below (which
-        # _exec's claude and never returns) — and before setup_session.
+        # returns the default environment) — and before setup_session.
         self._ensure_not_api_key(account_num, email)
 
         config_dir_preset = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -640,10 +666,10 @@ class SessionManager:
                 print(
                     dimmed(
                         f"Account-{account_num} ({email}) is already the active "
-                        "default login — launching claude directly."
+                        "default login — using the default profile."
                     )
                 )
-                self._exec(claude_bin, claude_args, env=dict(os.environ))
+                return PreparedLaunch(claude_bin, account_num, "", dict(os.environ))
 
         scrubbed = [v for v in AUTH_OVERRIDE_ENV_VARS if os.environ.get(v)]
         if scrubbed:
@@ -657,14 +683,14 @@ class SessionManager:
         )
 
         print(
-            f"{accent('Launching')} Account-{account_num} ({email}) "
+            f"{accent('Prepared')} Account-{account_num} ({email}) "
             f"{muted('[session mode]')}"
         )
         env = {
             k: v for k, v in os.environ.items() if k not in AUTH_OVERRIDE_ENV_VARS
         }
         env["CLAUDE_CONFIG_DIR"] = str(session_dir)
-        self._exec(claude_bin, claude_args, env=env)
+        return PreparedLaunch(claude_bin, account_num, str(session_dir), env)
 
     def exec_default(self, claude_args: list[str]) -> NoReturn:
         """Launch plain Claude Code with the current default login.

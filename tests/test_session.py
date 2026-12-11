@@ -1286,6 +1286,35 @@ def capture_exec(monkeypatch):
 
 
 class TestRun:
+    def test_prepare_returns_profile_without_exec(
+        self, manager, capture_exec, auth_status_tracks_seed, refresh_rotates,
+        installed_claude, capsys,
+    ):
+        prepared = manager.prepare("2", share_history=True)
+        expected = session_dir_for(manager.switcher.backup_dir, ACCOUNT_NUM, ACCOUNT_EMAIL)
+        assert prepared.config_dir == str(expected)
+        assert prepared.account_number == ACCOUNT_NUM
+        assert prepared.binary == str(installed_claude)
+        assert prepared.env["CLAUDE_CONFIG_DIR"] == str(expected)
+        assert "Launching" not in capsys.readouterr().out
+
+    def test_prepare_active_default_has_no_second_copy(
+        self, manager, capture_exec, monkeypatch,
+    ):
+        monkeypatch.setattr(manager.switcher, "_get_current_account",
+                            lambda: (ACCOUNT_EMAIL, ORG_UUID))
+        prepared = manager.prepare("2")
+        assert prepared.config_dir == ""
+        assert "CLAUDE_CONFIG_DIR" not in prepared.env
+        assert not session_dir_for(manager.switcher.backup_dir, ACCOUNT_NUM, ACCOUNT_EMAIL).exists()
+        with pytest.raises(SessionError, match="active default login"):
+            manager.prepare("2", require_session=True)
+
+    def test_prepare_without_safe_cli_refuses(self, manager, monkeypatch):
+        monkeypatch.setenv("PATH", "")
+        with pytest.raises(SessionError, match="not found on PATH"):
+            manager.prepare("2")
+
     def test_claude_not_on_path(self, manager, monkeypatch):
         monkeypatch.setenv("PATH", "")
         with pytest.raises(SessionError, match="not found on PATH"):

@@ -756,6 +756,31 @@ class TestRunCommand:
             cli.main()
         return calls
 
+    def test_prepare_json_dispatch_and_serialization_without_launch(self, capsys, installed_claude):
+        from types import SimpleNamespace
+        prepared = SimpleNamespace(config_dir="/selected/profile", account_number="2")
+        with patch("claude_swap.session.SessionManager.prepare", return_value=prepared) as prepare, \
+             patch("claude_swap.session.SessionManager._exec", side_effect=AssertionError("must not launch")), \
+             patch("claude_swap.cli.ClaudeAccountSwitcher"), \
+             patch("os.geteuid", return_value=1000, create=True), \
+             patch.object(sys, "argv", ["cswap", "run", "2", "--share-history", "--prepare-only", "--json"]):
+            cli.main()
+        assert json.loads(capsys.readouterr().out) == {
+            "schemaVersion": 1, "accountNumber": 2, "configDir": "/selected/profile",
+        }
+        prepare.assert_called_once_with("2", share=True, share_history=True, require_session=False)
+
+    @pytest.mark.parametrize("args", [
+        ["2", "--json"], ["2", "--prepare-only"],
+        ["--prepare-only", "--json"],
+        ["2", "--prepare-only", "--json", "--", "--version"],
+    ])
+    def test_prepare_requires_explicit_account_json_and_no_tail(self, args):
+        with patch.object(sys, "argv", ["cswap", "run", *args]):
+            with pytest.raises(SystemExit) as exc:
+                cli.main()
+        assert exc.value.code == 2
+
     def test_run_dispatches_with_defaults(self):
         calls = self._dispatch(["run", "2"])
         assert ("run", "2", [], True, False, False) in calls
