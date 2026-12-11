@@ -320,9 +320,8 @@ class TestSessionGuard:
         with pytest.raises(SessionError, match="does not support API-key accounts"):
             mgr.setup_session("2", share=True)
 
-    def test_run_rejects_before_exec(self, temp_home: Path, monkeypatch):
+    def test_run_rejects_before_exec(self, temp_home: Path, installed_claude):
         mgr = SessionManager(self._seed_api_key_account())
-        monkeypatch.setattr(session_mod.shutil, "which", lambda name: "/fake/claude")
         with pytest.raises(SessionError, match="does not support API-key accounts"):
             mgr.run("2", [], share=True)
 

@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 from claude_swap import macos_keychain
+from claude_swap.claude_binary import resolve_claude_binary
 from claude_swap.claude_locks import proper_lockfile
 from claude_swap.exceptions import (
     ClaudeCodeLockTimeout,
@@ -593,11 +594,7 @@ class SessionManager:
         and a session on the default login is the one thing an account
         switch can later pull out from under it.
         """
-        claude_bin = shutil.which("claude")
-        if not claude_bin:
-            raise SessionError(
-                "'claude' was not found on PATH. Install Claude Code first."
-            )
+        claude_bin = resolve_claude_binary()
         if share_history and self.switcher.platform == Platform.WINDOWS:
             raise SessionError(
                 "--share-history is not supported on Windows yet: sharing uses "
@@ -678,11 +675,7 @@ class SessionManager:
         profile, no auth-override scrubbing), so whatever the default login
         resolves to is what runs.
         """
-        claude_bin = shutil.which("claude")
-        if not claude_bin:
-            raise SessionError(
-                "'claude' was not found on PATH. Install Claude Code first."
-            )
+        claude_bin = resolve_claude_binary()
         self._exec(claude_bin, claude_args, env=dict(os.environ))
 
     def _exec(self, claude_bin: str, claude_args: list[str], env: dict[str, str]) -> NoReturn:
@@ -1032,11 +1025,12 @@ class SessionManager:
         """
         if not session_dir.is_dir():
             return "invalid"
-        # On Windows `claude` is a `.cmd` shim, and a bare "claude" passed to
-        # subprocess won't resolve it (PATHEXT isn't applied) — it raises
-        # FileNotFoundError. `shutil.which` finds the shim; when it finds
-        # nothing at all the run below still raises, and that is "unknown".
-        claude_bin = shutil.which("claude") or "claude"
+        try:
+            claude_bin = resolve_claude_binary()
+        except SessionError as exc:
+            # Failure to find a safe CLI says nothing about this profile.
+            self._logger.warning("Cannot run Claude auth probe: %s", exc)
+            return "unreachable"
         try:
             result = subprocess.run(
                 [claude_bin, "auth", "status", "--json"],
