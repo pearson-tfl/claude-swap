@@ -1488,6 +1488,44 @@ class TestConsumeBusyIsDeterministic:
         assert out.error == "consume-busy", out.error
         usage.assert_not_called()
 
+    def test_live_profile_material_does_not_spend_a_doomed_request(self):
+        creds = json.dumps({
+            "claudeAiOauth": {
+                "accessToken": "expired",
+                "refreshToken": "r",
+                "expiresAt": 1,
+            }
+        })
+        with patch("claude_swap.oauth.request_usage_data") as usage:
+            out = oauth.try_fetch_usage_for_account(
+                "1", "a@example.com", creds, is_active=False,
+                refresh_via=lambda *_: oauth.RefreshOutcome(
+                    None, "live-profile-material"
+                ),
+            )
+        assert out.error == "live-profile-material", out.error
+        usage.assert_not_called()
+
+    def test_401_live_profile_material_is_not_refresh_failed(self):
+        err = urllib.error.HTTPError(
+            "https://api.anthropic.com/api/oauth/usage", 401, "Unauthorized",
+            hdrs=None, fp=None,
+        )
+        with patch("claude_swap.oauth.urllib.request.urlopen", side_effect=err):
+            out = oauth.try_fetch_usage_for_account(
+                "1", "a@b.c",
+                json.dumps({"claudeAiOauth": {
+                    "accessToken": "sk-x",
+                    "refreshToken": "r",
+                    "expiresAt": 9_999_999_999_999,
+                }}),
+                is_active=False,
+                refresh_via=lambda *_: oauth.RefreshOutcome(
+                    None, "live-profile-material"
+                ),
+            )
+        assert out.error == "live-profile-material", out.error
+
     def test_every_deterministic_kind_has_a_note(self):
         """The reason these kinds stay distinct is the note they carry.
 

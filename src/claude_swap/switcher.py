@@ -195,6 +195,10 @@ ERROR_NOTES = {
         "this slot's stashed successor is unreadable — unlock the keychain "
         "or fix the file, then retry; `cswap unclaimed` inspects it"
     ),
+    "live-profile-material": (
+        "live session holds this family's credential — refresh deferred "
+        "this pass"
+    ),
 }
 
 # Which stored source carried the struck refresh-token generation. Internal to
@@ -2300,7 +2304,7 @@ class ClaudeAccountSwitcher:
                             "material; deferring the refresh.",
                             account_num,
                         )
-                        return oauth.RefreshOutcome(None, "transient")
+                        return oauth.RefreshOutcome(None, "live-profile-material")
                 if not self._live_session_pids(account_num, email):
                     profile = read_session_credentials(sdir)
                     if (
@@ -5064,6 +5068,11 @@ class ClaudeAccountSwitcher:
             is_active=False,
             refresh_via=self.consume_backup_grant,
         )
+        if outcome.error == "live-profile-material":
+            # Consume rechecked after its lock wait: the live profile now
+            # holds this slot's family. That is the old TOKEN_EXPIRED
+            # deferral, not a failed refresh (AHR #7171 / D10).
+            return FetchRecord(sentinel=USAGE_TOKEN_EXPIRED)
         return FetchRecord(
             usage=outcome.usage,
             error=outcome.error,

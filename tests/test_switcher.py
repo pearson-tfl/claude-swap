@@ -938,6 +938,28 @@ class TestFetchAccountUsageSessionProfile:
         _args, kwargs = mock_fetch.call_args
         assert kwargs.get("refresh_via") is not None
 
+    def test_live_session_consume_recheck_is_token_expired(
+        self, temp_home: Path
+    ):
+        """Consume's same-family recheck is the old deferral, not a failed refresh."""
+        switcher = ClaudeAccountSwitcher()
+        backup = _oauth_creds("sk-backup", -60)
+
+        with patch.object(switcher, "_live_session_pids", return_value=[123]), \
+             patch("claude_swap.session.read_session_credentials",
+                   return_value=None), \
+             patch("claude_swap.session._may_have_credential_material",
+                   return_value=False), \
+             patch("claude_swap.oauth.try_fetch_usage_for_account",
+                   return_value=oauth.UsageOutcome(
+                       None, error="live-profile-material"
+                   )) as mock_fetch:
+            record = switcher._fetch_account_usage(self._info(backup))
+
+        assert record.sentinel == USAGE_TOKEN_EXPIRED
+        assert record.error is None
+        mock_fetch.assert_called_once()
+
     def test_live_session_rejected_backup_is_sentinel(self, temp_home: Path):
         switcher = ClaudeAccountSwitcher()
         backup = _oauth_creds("sk-backup", 7200)
@@ -9702,7 +9724,7 @@ class TestConsumeGate:
             result = s.consume_backup_grant("1", "test@example.com", self._OLD)
         mock_refresh.assert_not_called()
         assert result.credentials is None
-        assert result.error == "transient"
+        assert result.error == "live-profile-material"
 
     def test_live_pid_drifted_profile_still_consumes(
         self, temp_home: Path, sample_sequence_data: dict
