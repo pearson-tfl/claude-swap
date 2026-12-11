@@ -767,6 +767,17 @@ class TestIsSessionValid:
         )
         assert session_mod._may_have_credential_material(tmp_path) is True
 
+    def test_undecodable_plaintext_seed_leans_present_on_linux(
+        self, tmp_path, monkeypatch
+    ):
+        """A nonempty seed that cannot be decoded is not a positive empty."""
+        tmp_path.mkdir(exist_ok=True)
+        (tmp_path / ".credentials.json").write_bytes(b"\xff")
+        monkeypatch.setattr(
+            Platform, "detect", classmethod(lambda cls: Platform.LINUX)
+        )
+        assert session_mod._may_have_credential_material(tmp_path) is True
+
     def test_probe_timeout_still_rejects_drifted_identity(
         self, manager, tmp_path, monkeypatch
     ):

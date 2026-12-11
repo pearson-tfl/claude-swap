@@ -2198,6 +2198,7 @@ class ClaudeAccountSwitcher:
     ) -> "oauth.RefreshOutcome":
         """Body of ``consume_backup_grant``; caller holds the consume lock."""
         from claude_swap.session import (
+            _may_have_credential_material,
             is_session_stale,
             read_session_credentials,
             session_dir_for,
@@ -2281,8 +2282,20 @@ class ClaudeAccountSwitcher:
                     .get("organizationUuid", "")
                     or ""
                 )
+                sdir = session_dir_for(self.backup_dir, account_num, email)
+                if self._live_session_pids(account_num, email):
+                    # D10 may call consume while a pid is live and the
+                    # profile looked empty. Recheck after the consume-lock
+                    # wait: if the live claude wrote material, consuming the
+                    # backup would race that family.
+                    if _may_have_credential_material(sdir):
+                        self._logger.info(
+                            "Account %s's live profile now holds credential "
+                            "material; deferring the refresh.",
+                            account_num,
+                        )
+                        return oauth.RefreshOutcome(None, "transient")
                 if not self._live_session_pids(account_num, email):
-                    sdir = session_dir_for(self.backup_dir, account_num, email)
                     profile = read_session_credentials(sdir)
                     if (
                         profile

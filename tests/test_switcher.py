@@ -9689,6 +9689,21 @@ class TestConsumeGate:
         s._write_json(s.sequence_file, sample_sequence_data)
         return s
 
+    def test_live_pid_defers_when_profile_gained_material(
+        self, temp_home: Path, sample_sequence_data: dict
+    ):
+        """D10 consume with a live pid must not POST if the profile now holds material."""
+        s = self._switcher(sample_sequence_data)
+        s._write_account_credentials("1", "test@example.com", self._OLD)
+        with patch.object(s, "_live_session_pids", return_value=[123]), \
+             patch("claude_swap.session._may_have_credential_material",
+                   return_value=True), \
+             patch("claude_swap.oauth.try_refresh_oauth_credentials") as mock_refresh:
+            result = s.consume_backup_grant("1", "test@example.com", self._OLD)
+        mock_refresh.assert_not_called()
+        assert result.credentials is None
+        assert result.error == "transient"
+
     def test_gate_rereads_under_lock_and_posts_rereread_bytes(
         self, temp_home: Path, sample_sequence_data: dict
     ):

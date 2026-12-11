@@ -308,10 +308,8 @@ def _may_have_credential_material(session_dir: Path) -> bool:
             return True
     except FileNotFoundError:
         pass  # no seed file — the keychain may still hold the material
-    except OSError:
+    except (OSError, ValueError):
         return True  # unreadable seed is not absent: preserve the profile
-    except ValueError:
-        pass
     if Platform.detect() != Platform.MACOS:
         return False
     for service in _keychain_services(str(session_dir)):
