@@ -9704,6 +9704,34 @@ class TestConsumeGate:
         assert result.credentials is None
         assert result.error == "transient"
 
+    def test_live_pid_drifted_profile_still_consumes(
+        self, temp_home: Path, sample_sequence_data: dict
+    ):
+        """A live profile re-pointed at another account is not this family."""
+        s = self._switcher(sample_sequence_data)
+        s._write_account_credentials("1", "test@example.com", self._OLD)
+        sdir = s._session_dir("1", "test@example.com")
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / ".credentials.json").write_text("{}\n")
+        (sdir / ".claude.json").write_text(json.dumps({
+            "oauthAccount": {
+                "emailAddress": "other@example.com",
+                "organizationUuid": "org-other",
+            }
+        }))
+        posted = {}
+
+        def mock_refresh(credentials, **kw):
+            posted["creds"] = credentials
+            return oauth.RefreshOutcome(self._NEW, None)
+
+        with patch.object(s, "_live_session_pids", return_value=[123]), \
+             patch("claude_swap.oauth.try_refresh_oauth_credentials",
+                   side_effect=mock_refresh):
+            result = s.consume_backup_grant("1", "test@example.com", self._OLD)
+        assert posted["creds"] == self._OLD
+        assert result.credentials == self._NEW
+
     def test_gate_rereads_under_lock_and_posts_rereread_bytes(
         self, temp_home: Path, sample_sequence_data: dict
     ):

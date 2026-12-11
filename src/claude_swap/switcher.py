@@ -2286,9 +2286,15 @@ class ClaudeAccountSwitcher:
                 if self._live_session_pids(account_num, email):
                     # D10 may call consume while a pid is live and the
                     # profile looked empty. Recheck after the consume-lock
-                    # wait: if the live claude wrote material, consuming the
-                    # backup would race that family.
-                    if _may_have_credential_material(sdir):
+                    # wait: if the live claude wrote THIS slot's material,
+                    # consuming the backup would race that family. A profile
+                    # re-pointed at another account is not this family —
+                    # the backup remains the right grant (existing drift
+                    # path).
+                    if (
+                        _may_have_credential_material(sdir)
+                        and not session_identity_drifted(sdir, email, org_uuid)
+                    ):
                         self._logger.info(
                             "Account %s's live profile now holds credential "
                             "material; deferring the refresh.",
