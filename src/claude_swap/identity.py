@@ -16,13 +16,16 @@ while they disagree it labels one account's quota, history and switch decisions
 with another account's name. Nothing answered "do these two agree?", which is
 why no agent could reliably read its own account.
 
-**The attribution is offline and it is proof, not inference.** A live
-credential whose fingerprint equals slot N's stored backup IS slot N's
-credential: the fingerprint is the refresh token's hash, so it survives
-access-token rotation and no two accounts share one. The network probe
-(``oauth.fetch_oauth_profile``) is an extra, asked for explicitly, for the case
-where the live bytes match no backup cswap holds — a profile cswap has never
-captured.
+**The attribution is offline and it is proof, not inference.** A unique
+stored-login match by exact access token or credential lineage identifies the
+canonical slot. The lineage fingerprint survives access-token rotation when
+there is a refresh token; without one it hashes the entire credential blob,
+so unrelated outer metadata can differ even when the access token is equal.
+Exact-token matching covers that case without changing lineage/CAS semantics.
+All matching slots count, across both kinds of evidence: duplicate or
+conflicting bindings are ``UNVERIFIED``, never resolved by sequence order.
+The network probe (``oauth.fetch_oauth_profile``) is an extra, asked for
+explicitly, only when no backup matches — not to choose among several.
 
 **Absence of a match is never agreement.** An unattributable credential is
 ``UNVERIFIED``. Reporting it as agreement would reinstate exactly the silent
@@ -152,15 +155,22 @@ def _slot_rows(switcher) -> list[tuple[str, str, str]]:
 
 
 def attribute_credential(switcher, credentials: str) -> tuple[str, str, str] | None:
-    """The slot whose stored backup IS these bytes, or None.
+    """The uniquely matching canonical slot, or None for missing/ambiguous binding.
 
-    Compares refresh-token fingerprints, so a rotated access token still
-    attributes. None means "no backup matches", which is the ordinary state of
-    a profile cswap has never captured — never "belongs to nobody".
+    Either an exact access token or a refresh-token lineage can prove ownership.
+    All matching slots count: one kind of evidence must not hide a conflict
+    with the other, and sequence order must never choose the owner.
     """
+    matches = _matching_credential_slots(switcher, credentials)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _matching_credential_slots(switcher, credentials: str) -> list[tuple[str, str, str]]:
     live = oauth.credential_fingerprint(credentials)
     if not live:
-        return None
+        return []
+    access = oauth.access_token_fingerprint(credentials)
+    matches = []
     for num, email, org_uuid in _slot_rows(switcher):
         # Called bare, like every other call site of this reader. It already
         # absorbs each legitimate failure internally — a missing file, an OS
@@ -169,9 +179,12 @@ def attribute_credential(switcher, credentials: str) -> tuple[str, str, str] | N
         # lets those propagate rather than turning a bug into a silent
         # "no match", which is the one answer this function must never invent.
         stored = switcher._read_account_credentials(num, email)
-        if stored and oauth.credential_fingerprint(stored) == live:
-            return (num, email, org_uuid)
-    return None
+        if stored and (
+            oauth.credential_fingerprint(stored) == live
+            or (access is not None and oauth.access_token_fingerprint(stored) == access)
+        ):
+            matches.append((num, email, org_uuid))
+    return matches
 
 
 def read_profile_account(switcher, *, verify: bool = False) -> ProfileAccount:
@@ -182,8 +195,9 @@ def read_profile_account(switcher, *, verify: bool = False) -> ProfileAccount:
     a caller that wants the extra answer asks for it.
 
     ``verify=True`` adds the profile probe for an otherwise unattributable
-    credential only. A fingerprint match is already proof, and re-asking it
-    over the network would let a probe failure downgrade a proven verdict.
+    credential only. A unique canonical match is already proof, and re-asking
+    it over the network would let a probe failure downgrade a proven verdict.
+    An ambiguous binding stays unverified even when verification is requested.
     """
     config_dir = str(get_claude_config_home())
     source = config_dir_source()
@@ -242,9 +256,15 @@ def read_profile_account(switcher, *, verify: bool = False) -> ProfileAccount:
             "identity to compare with the config file",
         )
 
-    match = attribute_credential(switcher, live)
-    if match is not None:
-        num, email, org_uuid = match
+    matches = _matching_credential_slots(switcher, live)
+    if len(matches) > 1:
+        return _result(
+            Verdict.UNVERIFIED,
+            "the credential matches several stored accounts, so its canonical "
+            "binding is ambiguous; no slot or owner can be chosen",
+        )
+    if matches:
+        num, email, org_uuid = matches[0]
         agree = (email or "") == (config_email or "") and (
             (org_uuid or "") == (config_org or "")
         )
@@ -318,13 +338,14 @@ def read_profile_account(switcher, *, verify: bool = False) -> ProfileAccount:
 
 
 def active_slot_warnings(accounts_info) -> list[str]:
-    """The same proof on the list path — offline, and from rows already read.
+    """Advisory lineage-only list warnings, from rows already read.
 
     ``_build_accounts_info`` has already read the active slot's live credential
-    and every other slot's backup, so this costs no read and no request. It
-    warns only on a fingerprint match against a DIFFERENT slot: proof that the
-    account cswap is about to label the active row with is not the account
-    whose quota it is reporting.
+    and every other slot's backup, so this costs no read and no request. This
+    retained check warns on the first fingerprint match against a DIFFERENT
+    slot. It does not compare exact access tokens or reject ambiguous bindings,
+    so it cannot establish a canonical owner; use ``read_profile_account`` for
+    that verdict.
 
     Additive, like ``duplicateAccountWarnings`` and ``lockstepUsageWarnings``
     beside it, so the ``schemaVersion: 1`` payload CodexBar reads is unchanged

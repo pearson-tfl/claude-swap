@@ -70,16 +70,22 @@ agent could reliably read its own account.
 
 New leaf module `claude_swap/identity.py`:
 
-- `attribute_credential` compares refresh-token fingerprints against the backups
-  cswap already holds. A match is **proof**, not inference: the fingerprint
-  survives access-token rotation and no two accounts share one.
+- `attribute_credential` requires exactly one canonical backup to match by
+  exact access token or credential-lineage fingerprint. A unique match is
+  **proof**, not inference. Refresh-token fingerprints survive access-token
+  rotation; without a refresh token the lineage fingerprint hashes the whole
+  blob, so unrelated metadata can differ despite equal access tokens (#7156).
+  The exact-token comparison handles that case without changing the lineage
+  fingerprints used by refresh/CAS. Duplicate or conflicting matches across
+  either kind of evidence are `unverified`, with no slot or email chosen.
 - `read_profile_account` reconciles the two sources and returns a verdict.
   Absence of a match is `unverified`, never agreement — calling it agreement
   would reinstate the silent wrong answer the module exists to remove. A
   degraded Keychain read, a managed API key, a missing credential and a
   logged-out profile each get their own verdict rather than being collapsed.
 - The default is strictly offline. The network probe resolves only a credential
-  no backup matches, and only when asked.
+  no backup matches, and only when asked. It never chooses among ambiguous
+  canonical bindings, even with `--verify`.
 - Nothing beyond a hash touches credential material, so the result is safe in a
   log, a ticket or a pane.
 
@@ -91,15 +97,18 @@ Exit 1 on a **proven** disagreement, so a script can branch without parsing
 prose. Every other verdict is honest ignorance and exits 0 — a caller must never
 read "could not tell" as "the profile is wrong".
 
-For D2 (upstream #217) the same offline proof is applied on the list path, from
-rows `_build_accounts_info` has already read, so the path CodexBar polls gains
-no request and no read. It surfaces as `profileIdentityWarnings`, additive
-beside the existing `duplicateAccountWarnings` and `lockstepUsageWarnings`.
+For D2 (upstream #217) the list path retains its lineage-only warning check,
+from rows `_build_accounts_info` has already read, so the path CodexBar polls
+gains no request and no read. It warns on the first different slot with a
+matching lineage, without checking exact access tokens or ambiguous bindings.
+These advisory `profileIdentityWarnings` do not establish canonical ownership;
+use `whoami` for the unique-binding verdict. They are additive beside the
+existing `duplicateAccountWarnings` and `lockstepUsageWarnings`.
 
 **CodexBar contract.** `cswap --list --json` still answers `schemaVersion: 1`
-and the payload is byte-identical when nothing is wrong. `profileIdentityWarnings`
-appears only when a disagreement is proven, and is the same shape as the two
-warning arrays already in the payload. Recorded on #1381.
+and its list-warning behavior is unchanged by #7156. `profileIdentityWarnings`
+appears when the lineage-only check finds a different-slot match, and is the
+same shape as the two warning arrays already in the payload. Recorded on #1381.
 
 D2's original mechanism — the active slot polled with the default profile's
 credential — is already fixed at upstream `7187ce8`: `_build_accounts_info`

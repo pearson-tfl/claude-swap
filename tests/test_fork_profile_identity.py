@@ -17,10 +17,10 @@ This is upstream #217's "cheaper mitigation" (compare the credential's account
 against the slot's recorded identity and surface the mismatch) generalised to
 the profile, and it is the estate's restatement of D3.
 
-The attribution is OFFLINE and it is proof, not inference: a live credential
-whose fingerprint equals slot N's stored backup IS slot N's credential. The
-network probe is an extra, asked for explicitly, for the case where the live
-bytes match no stored backup.
+The attribution is OFFLINE and it is proof, not inference: exactly one
+canonical backup must match by access token or credential lineage. Missing or
+ambiguous binding never chooses a slot. The network probe is an extra, asked
+for explicitly, only when no stored backup matches.
 """
 
 from __future__ import annotations
@@ -41,6 +41,12 @@ B_CREDS = json.dumps({"claudeAiOauth": {
     "accessToken": "sk-b", "refreshToken": "rt-b", "expiresAt": 9999999999000}})
 UNKNOWN_CREDS = json.dumps({"claudeAiOauth": {
     "accessToken": "sk-x", "refreshToken": "rt-x", "expiresAt": 9999999999000}})
+TOKEN_ONLY_STORED = json.dumps({"claudeAiOauth": {
+    "accessToken": "sk-canonical", "expiresAt": 9999999999000}})
+TOKEN_ONLY_LIVE = json.dumps({
+    "claudeAiOauth": {"accessToken": "sk-canonical", "expiresAt": 9999999999000},
+    "mcpOAuth": {},
+})
 
 
 class _Switcher:
@@ -116,6 +122,114 @@ class TestOfflineAttribution:
         assert result.credential_email == "b@example.com"
         assert result.credential_slot == "2"
         assert "a@example.com" in result.detail and "b@example.com" in result.detail
+
+    def test_token_only_login_ignores_unrelated_outer_metadata(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Dell #7156: neither copy has a refresh token; their OAuth
+        payloads match, but unrelated outer data changes the full-blob hash."""
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        s = _switcher(
+            slots={"10": ("canonical@example.com", "org-canonical", TOKEN_ONLY_STORED)},
+            config_identity=("cached@example.com", "org-cached", "uuid-cached"),
+            live=TOKEN_ONLY_LIVE,
+        )
+
+        result = identity.read_profile_account(s)
+
+        assert result.verdict == Verdict.DISAGREE
+        assert result.credential_slot == "10"
+        assert result.credential_email == "canonical@example.com"
+
+    def test_exact_access_token_binds_despite_different_refresh_token(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """#7156: canonical token match wins over stale profile metadata,
+        even when the refresh-token lineage no longer compares equal."""
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        live = json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-b", "refreshToken": "rt-b-different",
+            "expiresAt": 9999999999000}})
+        s = _switcher(
+            config_identity=("a@example.com", "org-a", "uuid-a"), live=live
+        )
+
+        result = identity.read_profile_account(s)
+
+        assert result.verdict == Verdict.DISAGREE
+        assert result.credential_slot == "2"
+        assert result.credential_email == "b@example.com"
+
+    def test_rotated_access_token_still_binds_by_unique_refresh_lineage(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        live = json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-b-rotated", "refreshToken": "rt-b"}})
+        s = _switcher(
+            config_identity=("b@example.com", "org-b", "uuid-b"), live=live
+        )
+
+        result = identity.read_profile_account(s)
+
+        assert result.verdict == Verdict.AGREE
+        assert result.credential_slot == "2"
+
+    @pytest.mark.parametrize("access", [None, "", 42])
+    def test_missing_or_invalid_access_tokens_are_not_equal_evidence(
+        self, tmp_path, monkeypatch, access
+    ):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+        stored = json.dumps({"claudeAiOauth": {"accessToken": access}})
+        live = json.dumps({"claudeAiOauth": {"accessToken": access}, "mcpOAuth": {}})
+        s = _switcher(
+            slots={"1": ("a@example.com", "org-a", stored)},
+            config_identity=("a@example.com", "org-a", "uuid-a"), live=live,
+        )
+
+        result = identity.read_profile_account(s)
+
+        assert result.verdict == Verdict.UNVERIFIED
+        assert result.credential_slot is None
+        assert result.credential_email is None
+
+    @pytest.mark.parametrize("verify", [False, True])
+    @pytest.mark.parametrize("first,second,same_identity", [
+        (A_CREDS, json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-a", "refreshToken": "rt-other"}}), False),
+        (A_CREDS, json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-other", "refreshToken": "rt-a"}}), False),
+        (json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-other", "refreshToken": "rt-a"}}),
+         json.dumps({"claudeAiOauth": {
+            "accessToken": "sk-a", "refreshToken": "rt-other"}}), False),
+        (A_CREDS, A_CREDS, True),
+    ], ids=["access-token", "lineage", "conflicting-evidence", "same-account"])
+    def test_multiple_canonical_matches_never_choose_the_first_slot(
+        self, tmp_path, monkeypatch, first, second, same_identity, verify
+    ):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+
+        def no_network(token):
+            pytest.fail("ambiguous canonical binding must not ask the server")
+
+        monkeypatch.setattr("claude_swap.oauth.fetch_oauth_profile", no_network)
+        second_identity = ("a@example.com", "org-a") if same_identity else (
+            "b@example.com", "org-b")
+        s = _switcher(
+            slots={
+                "1": ("a@example.com", "org-a", first),
+                "2": (*second_identity, second),
+            },
+            config_identity=("a@example.com", "org-a", "uuid-a"), live=A_CREDS,
+        )
+
+        result = identity.read_profile_account(s, verify=verify)
+
+        assert result.verdict == Verdict.UNVERIFIED
+        assert result.credential_slot is None
+        assert result.credential_email is None
+        assert "ambiguous" in result.detail
 
     def test_an_unmatched_credential_is_unverified_not_agreed(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -353,8 +467,12 @@ class TestTheProfileItIsReportingOn:
 
 
 class TestListWarnings:
-    """The same proof, on the path CodexBar already polls — offline only, and
-    additive, so the ``schemaVersion: 1`` contract is untouched."""
+    """Retained lineage-only advisory warnings on the path CodexBar polls.
+
+    Unlike whoami, this check takes the first different-slot lineage match
+    without an exact-token comparison or ambiguity refusal. Its additive
+    ``schemaVersion: 1`` contract is untouched.
+    """
 
     def _rows(self, active_creds):
         # (num, email, org_name, org_uuid, is_active, creds, alias)
@@ -530,8 +648,15 @@ class TestWhoamiEndToEnd:
     ``security`` call against the login keychain is out of bounds for this lane.
     """
 
-    def test_a_disagreeing_profile_is_reported_and_exits_one(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    @pytest.mark.parametrize("live,stored,first,verdict,slot", [
+        (B_CREDS, B_CREDS, A_CREDS, "disagree", "2"),
+        (TOKEN_ONLY_LIVE, TOKEN_ONLY_STORED, A_CREDS, "disagree", "2"),
+        (TOKEN_ONLY_LIVE, TOKEN_ONLY_STORED, TOKEN_ONLY_STORED, "unverified", None),
+        (UNKNOWN_CREDS, B_CREDS, A_CREDS, "unverified", None),
+    ], ids=["lineage", "dell-shape", "ambiguous", "unmatched"])
+    def test_offline_canonical_binding_is_reported(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+        live, stored, first, verdict, slot,
     ):
         import claude_swap.cli as cli
 
@@ -544,8 +669,7 @@ class TestWhoamiEndToEnd:
                 "accountUuid": "uuid-a",
             }
         }), encoding="utf-8")
-        # The profile presents account B's credential: the D3 shape exactly.
-        (profile / ".credentials.json").write_text(B_CREDS, encoding="utf-8")
+        (profile / ".credentials.json").write_text(live, encoding="utf-8")
         monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(profile))
         monkeypatch.delenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", raising=False)
         monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
@@ -561,10 +685,10 @@ class TestWhoamiEndToEnd:
         switcher.platform = Platform.LINUX
         switcher._setup_directories()
         switcher._init_sequence_file()
-        switcher._write_account_credentials("1", "a@example.com", A_CREDS)
+        switcher._write_account_credentials("1", "a@example.com", first)
         switcher._write_account_config("1", "a@example.com", json.dumps({
             "oauthAccount": {"emailAddress": "a@example.com"}}))
-        switcher._write_account_credentials("2", "b@example.com", B_CREDS)
+        switcher._write_account_credentials("2", "b@example.com", stored)
         switcher._write_account_config("2", "b@example.com", json.dumps({
             "oauthAccount": {"emailAddress": "b@example.com"}}))
         data = switcher._get_sequence_data()
@@ -579,9 +703,15 @@ class TestWhoamiEndToEnd:
         with pytest.raises(SystemExit) as exc:
             cli.main()
 
-        assert exc.value.code == 1
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["verdict"] == "disagree"
+        assert exc.value.code == (1 if verdict == "disagree" else 0)
+        output = capsys.readouterr().out
+        payload = json.loads(output)
+        assert payload["verdict"] == verdict
         assert payload["configEmail"] == "a@example.com"
-        assert payload["credentialEmail"] == "b@example.com"
-        assert payload["credentialSlot"] == "2"
+        assert payload["credentialEmail"] == ("b@example.com" if slot else None)
+        assert payload["credentialSlot"] == slot
+        for secret in ("sk-a", "sk-b", "sk-x", "sk-canonical", "rt-a", "rt-b", "sha256"):
+            assert secret not in output
+        assert (profile / ".credentials.json").read_text(encoding="utf-8") == live
+        assert switcher._read_account_credentials("1", "a@example.com") == first
+        assert switcher._read_account_credentials("2", "b@example.com") == stored
