@@ -670,10 +670,11 @@ class SessionManager:
         """Launch plain Claude Code with the current default login.
 
         Used by `cswap run` (no account) when the cwd has no mapping, or its
-        mapped account no longer exists. Equivalent to typing `claude`
-        directly: the unmodified environment is passed through (no session
-        profile, no auth-override scrubbing), so whatever the default login
-        resolves to is what runs.
+        mapped account no longer exists. The unmodified environment is
+        passed through (no session profile, no auth-override scrubbing), so
+        whatever the default login resolves to is what runs. Binary discovery
+        still uses the shared resolver: wrappers are skipped and an explicit
+        CSWAP_CLAUDE_BIN takes precedence over PATH.
         """
         claude_bin = resolve_claude_binary()
         self._exec(claude_bin, claude_args, env=dict(os.environ))

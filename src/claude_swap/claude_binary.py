@@ -19,32 +19,47 @@ _NATIVE_MAGIC = (
 )
 
 
+def _npm_entry(package_dir: Path) -> Path | None:
+    package_dir = package_dir.resolve(strict=True)
+    package = json.loads((package_dir / "package.json").read_text(encoding="utf-8"))
+    if not isinstance(package, dict) or package.get("name") != "@anthropic-ai/claude-code":
+        return None
+    entry = package.get("bin")
+    if isinstance(entry, dict):
+        entry = entry.get("claude")
+    if not isinstance(entry, str) or Path(entry).is_absolute():
+        return None
+    target = (package_dir / entry).resolve(strict=True)
+    return target if target.is_relative_to(package_dir) else None
+
+
 def _is_npm_cli(path: Path, header: bytes) -> bool:
     """Recognise the package's declared JS entry point, not arbitrary scripts."""
     if not re.match(rb"^#![^\n]*\b(node|nodejs|bun)(?:\s|$)", header):
         return False
-    package = json.loads((path.parent / "package.json").read_text(encoding="utf-8"))
-    if not isinstance(package, dict) or package.get("name") != "@anthropic-ai/claude-code":
-        return False
-    entry = package.get("bin")
-    if isinstance(entry, dict):
-        entry = entry.get("claude")
-    return isinstance(entry, str) and (path.parent / entry).resolve() == path
+    for parent in path.parents:
+        if (parent / "package.json").is_file():
+            return _npm_entry(parent) == path
+    return False
 
 
 def _is_npm_cmd(path: Path) -> bool:
-    """Keep npm's Windows launcher, provided its installed JS target exists."""
+    """Keep npm's Windows launcher for its declared native or JS entry point."""
     with path.open("r", encoding="utf-8") as stream:
         text = stream.read(65537)
     if len(text) > 65536 or re.search(r"\b(cswap|claude[-_]swap)\b", text, re.I):
         return False
     normalised = text.replace("\\", "/").lower()
-    entry = "node_modules/@anthropic-ai/claude-code/cli.js"
+    package_dir = path.parent / "node_modules" / "@anthropic-ai" / "claude-code"
+    target = _npm_entry(package_dir)
+    if target is None:
+        return False
+    entry = "node_modules/@anthropic-ai/claude-code/" + target.relative_to(package_dir.resolve()).as_posix().lower()
     if not any(f'"{prefix}/{entry}"' in normalised for prefix in ("%dp0%", "%~dp0")):
         return False
-    target = path.parent / entry
     with target.open("rb") as stream:
-        return _is_npm_cli(target.resolve(strict=True), stream.read(512))
+        header = stream.read(512)
+    return header.startswith(_NATIVE_MAGIC) or _is_npm_cli(target, header)
 
 
 def _is_claude_cli(path: Path) -> bool:
@@ -81,9 +96,9 @@ def resolve_claude_binary() -> str:
     # into .local/share/claude/versions), even if a wrapper hides it on PATH.
     directories.append(str(Path.home() / ".local" / "bin"))
     for directory in directories:
-        # An absolute search directory also prevents which() returning a
-        # relative command that the eventual exec could resolve differently.
-        candidate = shutil.which("claude", path=os.path.abspath(directory or os.curdir))
+        # An absolute command (not just path=directory) prevents Windows
+        # which() from implicitly prepending cwd on every PATH iteration.
+        candidate = shutil.which(os.path.join(os.path.abspath(directory or os.curdir), "claude"))
         if not candidate:
             continue
         path = Path(candidate)

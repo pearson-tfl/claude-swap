@@ -132,8 +132,8 @@ cswap run 2 --require-session   # refuse rather than run plain claude if 2 is th
 use the same resolver. cswap skips unrecognised scripts on PATH (including a
 `claude` wrapper that calls `cswap`) and continues looking for an installed CLI.
 It accepts native executables, npm's JavaScript entry point declared by
-`@anthropic-ai/claude-code`, and Windows npm `.cmd` launchers pointing to that
-installed entry point. Native-installer symlinks are supported; `~/.local/bin`
+`@anthropic-ai/claude-code`, and Windows npm `.cmd` launchers pointing to the
+package's declared JavaScript or native entry point. Native-installer symlinks are supported; `~/.local/bin`
 is also checked after PATH. This is installation-format validation, not a
 signature check or a security boundary against a malicious executable.
 

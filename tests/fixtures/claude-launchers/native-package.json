@@ -1,0 +1,7 @@
+{
+  "name": "@anthropic-ai/claude-code",
+  "version": "2.1.341",
+  "bin": {
+    "claude": "bin/claude.exe"
+  }
+}

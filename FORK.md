@@ -290,7 +290,7 @@ it re-entered itself without a bound.
 All three now use one resolver. It skips unrecognised scripts, accepts native
 CLI executables (including native-installer symlinks), validates npm JavaScript
 entry points against the installed package's declaration, and keeps Windows
-npm `.cmd` launchers pointing to that entry point. It searches PATH in order,
+npm `.cmd` launchers pointing to the package's declared JavaScript or native entry point. It searches PATH in order,
 then `~/.local/bin`; an optional absolute `CSWAP_CLAUDE_BIN` takes precedence
 and is validated without fallback. With no safe CLI it refuses rather than
 using a bare command name. A probe that cannot resolve a CLI is unreachable,
