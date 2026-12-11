@@ -1119,7 +1119,7 @@ def main() -> None:
     # `run` and `auto` keep their dedicated pre-dispatch parsers.
     if argv and argv[0] == "run":
         _run_command(argv[1:])
-        return  # only reachable in tests where exec/exit is mocked
+        return  # preparation returns normally; launches exec/exit
     if argv and argv[0] == "auto":
         _auto_command(argv[1:])
         return  # only reachable in tests where sys.exit is mocked
