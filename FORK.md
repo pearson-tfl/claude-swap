@@ -22,7 +22,7 @@ a rebase are the way to take later upstream work.
 
 ## What this fork changes
 
-Fixes D1–D8, each a commit with its own review follow-ups. D1–D4 are the original four, each with its own
+Fixes D1–D9, each a commit with its own review follow-ups. D1–D4 are the original four, each with its own
 test file; D5, D6 and D7 were found later on this estate. Nothing else in the tool
 is touched.
 
@@ -305,6 +305,13 @@ or anti-malware check; arbitrary custom launch scripts are deliberately refused.
 Files: `src/claude_swap/claude_binary.py`, `src/claude_swap/session.py`,
 `tests/test_fork_claude_resolver.py`; existing session tests use an isolated
 installed-CLI fixture instead of bypassing discovery.
+
+### D9 – automation needs profile discovery without PATH interception
+
+`cswap run NUM --prepare-only --json` reports the profile selected by the same preparation path as a normal launch, without executing an arbitrary stand-in or weakening D8's resolver.
+The machine-readable contract and sign-in limitation live in [the launch documentation](README.md#run-multiple-accounts-at-the-same-time-session-mode).
+
+Files: `src/claude_swap/session.py`, `src/claude_swap/cli.py`, `tests/test_session.py`, `tests/test_cli.py`.
 
 ## What this fork deliberately does not do
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import contextlib
 import os
 import sys
 
@@ -177,15 +178,42 @@ Examples:
         action="store_true",
         help="Enable debug logging",
     )
+    parser.add_argument(
+        "--prepare-only", action="store_true",
+        help="Prepare the selected profile without launching Claude (requires --json and an explicit account).",
+    )
+    parser.add_argument(
+        "--json", action="store_true",
+        help="With --prepare-only, emit schemaVersion, accountNumber and configDir as JSON (empty configDir means the default login).",
+    )
     args = parser.parse_args(head)
+    if args.prepare_only or args.json:
+        if not (args.prepare_only and args.json and args.account is not None) or tail:
+            parser.error("--prepare-only requires --json, an explicit account, and no Claude arguments")
 
     try:
-        switcher = ClaudeAccountSwitcher(debug=args.debug)
+        # Human preparation output must not contaminate the JSON result.
+        output = contextlib.redirect_stdout(sys.stderr) if args.prepare_only else contextlib.nullcontext()
+        with output:
+            switcher = ClaudeAccountSwitcher(debug=args.debug)
         _guard_root(switcher)
 
         from claude_swap.session import SessionManager
 
         manager = SessionManager(switcher)
+
+        if args.prepare_only:
+            with contextlib.redirect_stdout(sys.stderr):
+                prepared = manager.prepare(
+                    args.account, share=not args.no_share,
+                    share_history=args.share_history, require_session=args.require_session,
+                )
+            print(json.dumps({
+                "schemaVersion": 1,
+                "accountNumber": int(prepared.account_number),
+                "configDir": prepared.config_dir,
+            }))
+            return
 
         if args.account is not None:
             manager.run(

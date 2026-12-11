@@ -125,6 +125,7 @@ cswap run 2                     # launch Claude Code as account 2, here only
 cswap run user@example.com      # by email
 cswap run 2 -- --resume         # everything after '--' is forwarded to claude
 cswap run 2 --share-history     # share your chat history with this account too
+cswap run 2 --share-history --prepare-only --json  # prepare and report the profile, without launching
 cswap run 2 --require-session   # refuse rather than run plain claude if 2 is the default login
 ```
 
@@ -155,6 +156,13 @@ point at the wrapper. An invalid override is an error, not permission to fall
 back to PATH. If no recognised CLI is found, cswap refuses with guidance rather
 than running bare `claude` and potentially calling itself forever. An unavailable
 sign-in probe is not evidence that a session profile is bad and does not delete it.
+
+Automation can discover the exact launch profile with `cswap run NUM --prepare-only --json`, advertised in `cswap run --help`.
+It shares the normal launch's binary discovery, account guards and profile preparation, but does not launch an interactive Claude session or send a model prompt.
+Stdout contains one object: `{"schemaVersion":1,"accountNumber":2,"configDir":"/absolute/session/path"}`; an empty `configDir` means the default login, so leave `CLAUDE_CONFIG_DIR` unset.
+Human progress goes to stderr; failures exit nonzero and never return a success object.
+An explicit account, `--json`, and no trailing Claude arguments are required; sharing and `--require-session` retain their usual meaning.
+Preparation can refresh or seed a session just as a normal launch does; it is not a sign-in guarantee, so validate the reported root with real `claude auth status` before stopping a running seat.
 
 Sessions use your normal `~/.claude` setup (settings, CLAUDE.md, skills, MCP servers, etc.), but each account keeps its own chat history — pass `--share-history` if you want your accounts to continue the same conversations.
 
