@@ -22,8 +22,8 @@ a rebase are the way to take later upstream work.
 
 ## What this fork changes
 
-Fixes D1–D9, each a commit with its own review follow-ups. D1–D4 are the original four, each with its own
-test file; D5, D6 and D7 were found later on this estate. Nothing else in the tool
+Fixes D1–D10, each a commit with its own review follow-ups. D1–D4 are the original four, each with its own
+test file; D5–D10 were found later on this estate. Nothing else in the tool
 is touched.
 
 ### D1 — upstream #206: the credential write followed the wrong profile
@@ -321,6 +321,14 @@ installed-CLI fixture instead of bypassing discovery.
 The machine-readable contract and sign-in limitation live in [the launch documentation](README.md#run-multiple-accounts-at-the-same-time-session-mode).
 
 Files: `src/claude_swap/session.py`, `src/claude_swap/cli.py`, `tests/test_session.py`, `tests/test_cli.py`.
+
+### D10 – an empty live profile left an expired backup stuck on TOKEN_EXPIRED
+
+Found on this estate, AHR #7171: Mac login 4 showed `token expired — refresh deferred this pass; retries automatically` for hours. Two idle Claude processes still owned the slot, the session profile had no Keychain item and no `.credentials.json`, and the stored backup's refresh token was already dead. `_fetch_account_usage` treated any live pid plus an expired backup as a deferral the live Claude would clear. With no stored profile credential, that retry never comes.
+
+When `_may_have_credential_material` is false, the idle fetch now consumes the backup grant instead of returning the sentinel. A live grant recovers; `invalid_grant` surfaces as the store's dead-token state instead of an automatic retry. A profile that may still hold material keeps the old deferral, so a live Claude that will refresh on its next call is not raced.
+
+Files: `src/claude_swap/switcher.py`, `tests/test_switcher.py`, `tests/test_session.py`.
 
 ## What this fork deliberately does not do
 

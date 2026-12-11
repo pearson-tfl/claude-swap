@@ -4967,6 +4967,7 @@ class ClaudeAccountSwitcher:
             return self._fetch_active_usage(str(num), email, creds, org_uuid)
 
         from claude_swap.session import (
+            _may_have_credential_material,
             read_session_credentials,
             session_identity_drifted,
         )
@@ -5027,11 +5028,17 @@ class ClaudeAccountSwitcher:
             # No profile credential to read (wiped under the session, or
             # unreadable): the backup copy serves read-only, and once the
             # live claude has rotated past it the server refuses it for
-            # good. An expired copy is known refused without asking.
+            # good. An expired copy is known refused without asking — unless
+            # the profile has no stored credential at all. Then the live
+            # process cannot refresh either, and TOKEN_EXPIRED's "retries
+            # automatically" never recovers (AHR #7171). Consume the backup
+            # instead so a dead grant surfaces as invalid_grant.
             backup_oauth = oauth.extract_oauth_data(creds) or {}
             if oauth.is_oauth_token_expired(backup_oauth.get("expiresAt")):
-                return FetchRecord(sentinel=USAGE_TOKEN_EXPIRED)
-            return self._read_only_fetch(str(num), email, creds, rejected_fp)
+                if _may_have_credential_material(session_dir):
+                    return FetchRecord(sentinel=USAGE_TOKEN_EXPIRED)
+            else:
+                return self._read_only_fetch(str(num), email, creds, rejected_fp)
 
         outcome = oauth.try_fetch_usage_for_account(
             str(num), email, creds,

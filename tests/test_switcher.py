@@ -869,18 +869,74 @@ class TestFetchAccountUsageSessionProfile:
     def test_live_session_without_profile_credentials_and_expired_backup_is_sentinel(
         self, temp_home: Path
     ):
-        """An expired backup copy under a live session is known refused."""
+        """An expired backup copy under a live session is known refused
+        while the profile may still hold credential material the live
+        claude will refresh on its next call."""
         switcher = ClaudeAccountSwitcher()
         backup = _oauth_creds("sk-backup", -60)
 
         with patch.object(switcher, "_live_session_pids", return_value=[123]), \
              patch("claude_swap.session.read_session_credentials",
                    return_value=None), \
+             patch("claude_swap.session._may_have_credential_material",
+                   return_value=True), \
              patch("claude_swap.oauth.try_fetch_usage_for_account") as mock_fetch:
             record = switcher._fetch_account_usage(self._info(backup))
 
         assert record.sentinel == USAGE_TOKEN_EXPIRED
         mock_fetch.assert_not_called()
+
+    def test_live_session_empty_profile_refreshes_expired_backup(
+        self, temp_home: Path
+    ):
+        """A live pid with no stored profile credential cannot refresh on
+        its own. Deferring forever advertised an automatic retry that never
+        comes (AHR #7171). Consume the backup instead."""
+        switcher = ClaudeAccountSwitcher()
+        backup = _oauth_creds("sk-backup", -60)
+
+        with patch.object(switcher, "_live_session_pids", return_value=[123]), \
+             patch("claude_swap.session.read_session_credentials",
+                   return_value=None), \
+             patch("claude_swap.session._may_have_credential_material",
+                   return_value=False), \
+             patch("claude_swap.oauth.try_fetch_usage_for_account",
+                   return_value=oauth.UsageOutcome({"five_hour": {"pct": 6}})) as mock_fetch:
+            record = switcher._fetch_account_usage(self._info(backup))
+
+        assert record.usage == {"five_hour": {"pct": 6}}
+        mock_fetch.assert_called_once()
+        _args, kwargs = mock_fetch.call_args
+        assert kwargs.get("is_active") is False
+        refresh_via = kwargs.get("refresh_via")
+        assert refresh_via is not None
+        assert refresh_via.__func__ is ClaudeAccountSwitcher.consume_backup_grant
+        assert refresh_via.__self__ is switcher
+
+    def test_live_session_empty_profile_dead_backup_is_invalid_grant(
+        self, temp_home: Path
+    ):
+        """AHR #7171: empty profile + dead backup must not stay TOKEN_EXPIRED."""
+        switcher = ClaudeAccountSwitcher()
+        backup = _oauth_creds("sk-backup", -60)
+
+        with patch.object(switcher, "_live_session_pids", return_value=[123]), \
+             patch("claude_swap.session.read_session_credentials",
+                   return_value=None), \
+             patch("claude_swap.session._may_have_credential_material",
+                   return_value=False), \
+             patch("claude_swap.oauth.try_fetch_usage_for_account",
+                   return_value=oauth.UsageOutcome(
+                       None, error="invalid_grant", struck_fp="sha256:dead"
+                   )) as mock_fetch:
+            record = switcher._fetch_account_usage(self._info(backup))
+
+        assert record.sentinel is None
+        assert record.error == "invalid_grant"
+        assert record.struck_fp == "sha256:dead"
+        mock_fetch.assert_called_once()
+        _args, kwargs = mock_fetch.call_args
+        assert kwargs.get("refresh_via") is not None
 
     def test_live_session_rejected_backup_is_sentinel(self, temp_home: Path):
         switcher = ClaudeAccountSwitcher()

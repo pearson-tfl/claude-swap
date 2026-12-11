@@ -1858,13 +1858,15 @@ class TestGuards:
         self, seeded_switcher, monkeypatch
     ):
         """cswap --list must not proactively refresh an account that is live in
-        a session — rotating the backup copy's token could invalidate the
-        session's copy."""
+        a session while that profile may still hold the token family —
+        rotating the backup copy's token could invalidate the session's copy.
+        An empty profile (no stored credential) is D10 / AHR #7171 and is
+        covered in TestFetchAccountUsageSessionProfile."""
         session_dir = session_dir_for(
             seeded_switcher.backup_dir, ACCOUNT_NUM, ACCOUNT_EMAIL
         )
-        # Unexpired, so the read-only request is made; an expired copy under
-        # a live session is not requested at all.
+        # Unexpired, so the read-only request is made. An expired copy under
+        # a live session still holding material is not requested at all.
         seeded_switcher._write_account_credentials(
             ACCOUNT_NUM, ACCOUNT_EMAIL, ROTATED_CREDS
         )
