@@ -1288,7 +1288,7 @@ def capture_exec(monkeypatch):
 class TestRun:
     def test_prepare_returns_profile_without_exec(
         self, manager, capture_exec, auth_status_tracks_seed, refresh_rotates,
-        installed_claude,
+        installed_claude, capsys,
     ):
         prepared = manager.prepare("2", share_history=True)
         expected = session_dir_for(manager.switcher.backup_dir, ACCOUNT_NUM, ACCOUNT_EMAIL)
@@ -1296,6 +1296,7 @@ class TestRun:
         assert prepared.account_number == ACCOUNT_NUM
         assert prepared.binary == str(installed_claude)
         assert prepared.env["CLAUDE_CONFIG_DIR"] == str(expected)
+        assert "Launching" not in capsys.readouterr().out
 
     def test_prepare_active_default_has_no_second_copy(
         self, manager, capture_exec, monkeypatch,

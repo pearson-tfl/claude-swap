@@ -756,7 +756,7 @@ class TestRunCommand:
             cli.main()
         return calls
 
-    def test_prepare_json_uses_real_preparation_without_launch(self, capsys, installed_claude):
+    def test_prepare_json_dispatch_and_serialization_without_launch(self, capsys, installed_claude):
         from types import SimpleNamespace
         prepared = SimpleNamespace(config_dir="/selected/profile", account_number="2")
         with patch("claude_swap.session.SessionManager.prepare", return_value=prepared) as prepare, \

@@ -107,9 +107,9 @@ def _run_command(argv: list[str]) -> None:
     first argument (`cswap --debug run 2` is not supported; use
     `cswap run 2 --debug`).
 
-    On POSIX this execs claude and never returns; on Windows it exits with
-    claude's return code. Either way the post-dispatch update check in
-    main() is unreachable, which is intended.
+    Normal launches exec Claude on POSIX and mirror its exit on Windows.
+    --prepare-only --json returns the selected profile without launching.
+    Both paths skip main()'s post-dispatch update check.
     """
     # Everything after the first `--` is forwarded to claude verbatim.
     if "--" in argv:

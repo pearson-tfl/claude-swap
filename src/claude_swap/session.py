@@ -604,6 +604,7 @@ class SessionManager:
         switch can later pull out from under it.
         """
         prepared = self.prepare(identifier, share, share_history, require_session)
+        print(f"{accent('Launching')} Account-{prepared.account_number}")
         self._exec(prepared.binary, claude_args, env=prepared.env)
 
     def prepare(
@@ -629,7 +630,7 @@ class SessionManager:
 
         account_num, email, org_uuid = self.switcher.resolve_account(identifier)
         # Guard before the same-account direct-launch fast path below (which
-        # _exec's claude and never returns) — and before setup_session.
+        # returns the default environment) — and before setup_session.
         self._ensure_not_api_key(account_num, email)
 
         config_dir_preset = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -665,7 +666,7 @@ class SessionManager:
                 print(
                     dimmed(
                         f"Account-{account_num} ({email}) is already the active "
-                        "default login — launching claude directly."
+                        "default login — using the default profile."
                     )
                 )
                 return PreparedLaunch(claude_bin, account_num, "", dict(os.environ))
@@ -682,7 +683,7 @@ class SessionManager:
         )
 
         print(
-            f"{accent('Launching')} Account-{account_num} ({email}) "
+            f"{accent('Prepared')} Account-{account_num} ({email}) "
             f"{muted('[session mode]')}"
         )
         env = {
