@@ -338,13 +338,14 @@ def read_profile_account(switcher, *, verify: bool = False) -> ProfileAccount:
 
 
 def active_slot_warnings(accounts_info) -> list[str]:
-    """The same proof on the list path — offline, and from rows already read.
+    """Advisory lineage-only list warnings, from rows already read.
 
     ``_build_accounts_info`` has already read the active slot's live credential
-    and every other slot's backup, so this costs no read and no request. It
-    warns only on a fingerprint match against a DIFFERENT slot: proof that the
-    account cswap is about to label the active row with is not the account
-    whose quota it is reporting.
+    and every other slot's backup, so this costs no read and no request. This
+    retained check warns on the first fingerprint match against a DIFFERENT
+    slot. It does not compare exact access tokens or reject ambiguous bindings,
+    so it cannot establish a canonical owner; use ``read_profile_account`` for
+    that verdict.
 
     Additive, like ``duplicateAccountWarnings`` and ``lockstepUsageWarnings``
     beside it, so the ``schemaVersion: 1`` payload CodexBar reads is unchanged

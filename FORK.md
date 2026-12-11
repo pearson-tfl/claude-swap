@@ -97,15 +97,18 @@ Exit 1 on a **proven** disagreement, so a script can branch without parsing
 prose. Every other verdict is honest ignorance and exits 0 — a caller must never
 read "could not tell" as "the profile is wrong".
 
-For D2 (upstream #217) the same offline proof is applied on the list path, from
-rows `_build_accounts_info` has already read, so the path CodexBar polls gains
-no request and no read. It surfaces as `profileIdentityWarnings`, additive
-beside the existing `duplicateAccountWarnings` and `lockstepUsageWarnings`.
+For D2 (upstream #217) the list path retains its lineage-only warning check,
+from rows `_build_accounts_info` has already read, so the path CodexBar polls
+gains no request and no read. It warns on the first different slot with a
+matching lineage, without checking exact access tokens or ambiguous bindings.
+These advisory `profileIdentityWarnings` do not establish canonical ownership;
+use `whoami` for the unique-binding verdict. They are additive beside the
+existing `duplicateAccountWarnings` and `lockstepUsageWarnings`.
 
 **CodexBar contract.** `cswap --list --json` still answers `schemaVersion: 1`
-and the payload is byte-identical when nothing is wrong. `profileIdentityWarnings`
-appears only when a disagreement is proven, and is the same shape as the two
-warning arrays already in the payload. Recorded on #1381.
+and its list-warning behavior is unchanged by #7156. `profileIdentityWarnings`
+appears when the lineage-only check finds a different-slot match, and is the
+same shape as the two warning arrays already in the payload. Recorded on #1381.
 
 D2's original mechanism — the active slot polled with the default profile's
 credential — is already fixed at upstream `7187ce8`: `_build_accounts_info`

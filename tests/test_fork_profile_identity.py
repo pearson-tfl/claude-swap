@@ -467,8 +467,12 @@ class TestTheProfileItIsReportingOn:
 
 
 class TestListWarnings:
-    """The same proof, on the path CodexBar already polls — offline only, and
-    additive, so the ``schemaVersion: 1`` contract is untouched."""
+    """Retained lineage-only advisory warnings on the path CodexBar polls.
+
+    Unlike whoami, this check takes the first different-slot lineage match
+    without an exact-token comparison or ambiguity refusal. Its additive
+    ``schemaVersion: 1`` contract is untouched.
+    """
 
     def _rows(self, active_creds):
         # (num, email, org_name, org_uuid, is_active, creds, alias)
