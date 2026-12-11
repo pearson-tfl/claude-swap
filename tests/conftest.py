@@ -513,6 +513,7 @@ def _isolate_real_home(request, tmp_path_factory, monkeypatch):
     exercise those vars set them explicitly, overriding this.
     """
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CSWAP_CLAUDE_BIN", raising=False)
     monkeypatch.delenv("CLAUDE_SECURESTORAGE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     if "temp_home" in request.fixturenames:
@@ -524,6 +525,18 @@ def _isolate_real_home(request, tmp_path_factory, monkeypatch):
     monkeypatch.setenv("HOME", str(safe_home))
     monkeypatch.setenv("USERPROFILE", str(safe_home))
     monkeypatch.setattr("pathlib.Path.home", lambda: safe_home)
+
+
+@pytest.fixture
+def installed_claude(tmp_path, monkeypatch):
+    """Native-format CLI fixture; tests intercept exec/probe at the OS boundary."""
+    bindir = tmp_path / "claude-bin"
+    bindir.mkdir()
+    binary = bindir / ("claude.exe" if sys.platform == "win32" else "claude")
+    binary.write_bytes(b"\x7fELF" + b"\0" * 60)
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    return binary
 
 
 @pytest.fixture(autouse=True)

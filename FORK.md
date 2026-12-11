@@ -22,7 +22,7 @@ a rebase are the way to take later upstream work.
 
 ## What this fork changes
 
-Fixes D1–D7, each a commit with its own review follow-ups. D1–D4 are the original four, each with its own
+Fixes D1–D8, each a commit with its own review follow-ups. D1–D4 are the original four, each with its own
 test file; D5, D6 and D7 were found later on this estate. Nothing else in the tool
 is touched.
 
@@ -278,6 +278,33 @@ offline. Their assertions are unchanged.
 
 Files: `src/claude_swap/switcher.py`, `src/claude_swap/session.py`,
 `tests/test_fork_session_catch_up.py`, `tests/test_session.py`.
+
+### D8 – a `claude` wrapper on PATH could call cswap forever
+
+Found on this estate, 10 December 2026
+([AHR #7099](https://github.com/pearson-tfl/Agent-Harness-Reconfig/issues/7099)).
+The session launch, default launch and sign-in probe each chose the first
+`claude` on PATH independently. When that was a shell wrapper invoking cswap,
+it re-entered itself without a bound.
+
+All three now use one resolver. It skips unrecognised scripts, accepts native
+CLI executables (including native-installer symlinks), validates npm JavaScript
+entry points against the installed package's declaration, and keeps Windows
+npm `.cmd` launchers pointing to the package's declared JavaScript or native entry point. It searches PATH in order,
+then `~/.local/bin`; an optional absolute `CSWAP_CLAUDE_BIN` takes precedence
+and is validated without fallback. With no safe CLI it refuses rather than
+using a bare command name. A probe that cannot resolve a CLI is unreachable,
+not an invalid profile, so it cannot trigger destructive profile cleanup.
+The account guards and credential policy are unchanged.
+
+Prefer cswap's automatic resolution to duplicating binary discovery in each
+wrapper; see [the launch documentation](README.md#run-multiple-accounts-at-the-same-time-session-mode)
+for the override and wrapper forms. Format validation is not an authenticity
+or anti-malware check; arbitrary custom launch scripts are deliberately refused.
+
+Files: `src/claude_swap/claude_binary.py`, `src/claude_swap/session.py`,
+`tests/test_fork_claude_resolver.py`; existing session tests use an isolated
+installed-CLI fixture instead of bypassing discovery.
 
 ## What this fork deliberately does not do
 

@@ -123,7 +123,7 @@ def seeded_switcher(temp_home: Path, macos_platform) -> ClaudeAccountSwitcher:
 
 
 @pytest.fixture
-def manager(seeded_switcher) -> SessionManager:
+def manager(seeded_switcher, installed_claude) -> SessionManager:
     return SessionManager(seeded_switcher)
 
 
@@ -760,17 +760,16 @@ class TestIsSessionValid:
         monkeypatch.setattr(session_mod.subprocess, "run", raise_oserror)
         assert not manager._is_session_valid(tmp_path, ACCOUNT_EMAIL, ORG_UUID)
 
-    def test_invokes_pathext_resolved_launcher(
-        self, manager, tmp_path, monkeypatch, valid_payload
+    def test_invokes_resolved_launcher(
+        self, manager, tmp_path, monkeypatch, valid_payload, installed_claude
     ):
         """The probe must call the resolved launcher, not bare "claude".
 
-        On Windows `claude` is a `.cmd` shim that a bare "claude" won't
-        resolve, so validation would always fail. Use shutil.which instead.
+        The resolver's absolute path must reach the subprocess unchanged.
+        Windows npm .cmd recognition is covered by the resolver regressions.
         """
         tmp_path.mkdir(exist_ok=True)
-        resolved = "/fake/bin/claude.CMD"
-        monkeypatch.setattr(session_mod.shutil, "which", lambda name: resolved)
+        resolved = str(installed_claude)
         seen_argv = {}
 
         def capture_run(argv, *a, **k):
@@ -1284,26 +1283,24 @@ def capture_exec(monkeypatch):
         raise _ExecCalled(claude_bin, [claude_bin, *claude_args], env)
 
     monkeypatch.setattr(session_mod.SessionManager, "_exec", fake_exec)
-    monkeypatch.setattr(
-        session_mod.shutil, "which", lambda name: f"/fake/bin/{name}"
-    )
 
 
 class TestRun:
     def test_claude_not_on_path(self, manager, monkeypatch):
-        monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
+        monkeypatch.setenv("PATH", "")
         with pytest.raises(SessionError, match="not found on PATH"):
             manager.run("2", [])
 
     def test_exec_env_and_forwarded_args(
-        self, manager, capture_exec, auth_status_tracks_seed, refresh_rotates
+        self, manager, capture_exec, auth_status_tracks_seed, refresh_rotates,
+        installed_claude,
     ):
         with pytest.raises(_ExecCalled) as exc:
             manager.run("2", ["--resume", "--model", "x"])
 
         call = exc.value
-        assert call.binary == "/fake/bin/claude"
-        assert call.argv == ["/fake/bin/claude", "--resume", "--model", "x"]
+        assert call.binary == str(installed_claude)
+        assert call.argv == [str(installed_claude), "--resume", "--model", "x"]
         session_dir = session_dir_for(
             manager.switcher.backup_dir, ACCOUNT_NUM, ACCOUNT_EMAIL
         )
@@ -1441,19 +1438,21 @@ class TestRun:
 
         assert exc.value.env["ANTHROPIC_API_KEY"] == "sk-ant-key"
 
-    def test_exec_default_uses_plain_env(self, manager, capture_exec, monkeypatch):
+    def test_exec_default_uses_plain_env(
+        self, manager, capture_exec, monkeypatch, installed_claude,
+    ):
         """exec_default launches plain claude with the unmodified environment."""
         monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-key")
         with pytest.raises(_ExecCalled) as exc:
             manager.exec_default(["--resume"])
 
-        assert exc.value.binary == "/fake/bin/claude"
-        assert exc.value.argv == ["/fake/bin/claude", "--resume"]
+        assert exc.value.binary == str(installed_claude)
+        assert exc.value.argv == [str(installed_claude), "--resume"]
         # Plain claude behavior: API key is NOT scrubbed (unlike session mode).
         assert exc.value.env["ANTHROPIC_API_KEY"] == "sk-ant-key"
 
     def test_exec_default_claude_not_on_path(self, manager, monkeypatch):
-        monkeypatch.setattr(session_mod.shutil, "which", lambda name: None)
+        monkeypatch.setenv("PATH", "")
         with pytest.raises(SessionError, match="not found on PATH"):
             manager.exec_default([])
 
@@ -2083,13 +2082,9 @@ class TestShareHistoryWindows:
         manifest = json.loads((session_dir / SHARE_MANIFEST).read_text())
         assert "projects" not in manifest["items"]
 
-    def test_run_rejects_flag(self, history_setup, monkeypatch):
+    def test_run_rejects_flag(self, history_setup, installed_claude):
         source, session_dir, mgr = history_setup
         mgr.switcher.platform = Platform.WINDOWS
-        monkeypatch.setattr(
-            session_mod.shutil, "which", lambda _name: "/usr/bin/claude"
-        )
-
         with pytest.raises(SessionError, match="Windows"):
             mgr.run(ACCOUNT_NUM, [], share=True, share_history=True)
 

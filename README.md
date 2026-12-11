@@ -128,6 +128,34 @@ cswap run 2 --share-history     # share your chat history with this account too
 cswap run 2 --require-session   # refuse rather than run plain claude if 2 is the default login
 ```
 
+**Finding Claude Code safely.** Both launch routes and the session sign-in probe
+use the same resolver. cswap skips unrecognised scripts on PATH (including a
+`claude` wrapper that calls `cswap`) and continues looking for an installed CLI.
+It accepts native executables, npm's JavaScript entry point declared by
+`@anthropic-ai/claude-code`, and Windows npm `.cmd` launchers pointing to the
+package's declared JavaScript or native entry point. Native-installer symlinks are supported; `~/.local/bin`
+is also checked after PATH. This is installation-format validation, not a
+signature check or a security boundary against a malicious executable.
+
+Prefer this automatic resolution to making each wrapper find Claude itself.
+For example, a shell script named `claude` can use:
+
+```bash
+exec cswap run 2 -- "$@"
+```
+
+For a nonstandard installation, pin the actual CLI explicitly:
+
+```bash
+CSWAP_CLAUDE_BIN=/absolute/path/to/real/claude cswap run 2 -- --resume
+```
+
+`CSWAP_CLAUDE_BIN` must be absolute and pass the same validation; it must not
+point at the wrapper. An invalid override is an error, not permission to fall
+back to PATH. If no recognised CLI is found, cswap refuses with guidance rather
+than running bare `claude` and potentially calling itself forever. An unavailable
+sign-in probe is not evidence that a session profile is bad and does not delete it.
+
 Sessions use your normal `~/.claude` setup (settings, CLAUDE.md, skills, MCP servers, etc.), but each account keeps its own chat history — pass `--share-history` if you want your accounts to continue the same conversations.
 
 Running the account that is already your default login launches plain `claude` on that login instead of a session (a second copy of the active credential would go stale). Scripts that need the isolation guaranteed can pass `--require-session`, which refuses in that case instead.
