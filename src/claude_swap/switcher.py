@@ -5773,6 +5773,9 @@ class ClaudeAccountSwitcher:
                 if skip_account_matches(names, str(info[0]), info[1])
             )
         entries = self._collect_usage_entries(accounts_info, fetch=fetch, skip=skip)
+        for num in skip:
+            # Identity-only: another caller's cached reading is not republished.
+            entries[num] = UsageEntry()
 
         if json_output:
             return self._build_list_payload(accounts_info, entries)

@@ -398,26 +398,27 @@ def fresh_reset_strings(window: dict) -> tuple[str, str] | None:
     return None
 
 
-_TOKEN_RE = re.compile(r"sk-ant-\S+")
+# Tokens (``add-token`` takes one as an argument) and emails (the log is
+# pasted into public issues) never reach the log from a command line.
+_SECRET_RE = re.compile(r"sk-ant-\S+|\S+@\S+")
 
 
 @functools.cache
 def _caller_description() -> str:
     """This process and the one that started it, for the usage-request log
     line: the parent is what tells the one reader's poll from a dashboard
-    repaint. Tokens on either command line are redacted (``add-token``
-    takes one as an argument)."""
+    repaint. Never raises — a failed lookup must not cost the fetch."""
     ppid = os.getppid()
     try:
         parent = subprocess.run(
             ["ps", "-o", "command=", "-p", str(ppid)],
-            capture_output=True, text=True, timeout=2,
+            capture_output=True, text=True, errors="replace", timeout=2,
         ).stdout.strip() or "?"
-    except (OSError, subprocess.SubprocessError):
-        parent = "?"  # no ps (Windows) or it hung: the pid still attributes
+    except Exception:
+        parent = "?"  # no ps (Windows), it hung, or garbage: the ppid still attributes
 
     def clean(text: str) -> str:
-        return _TOKEN_RE.sub("<redacted>", text)[:300]
+        return _SECRET_RE.sub("<redacted>", text)[:300]
 
     return (
         f"pid={os.getpid()} cmd={clean(' '.join(sys.argv))!r} "
@@ -442,26 +443,32 @@ def request_usage_data(access_token: str, account: str = "?") -> dict:
     }
     req = urllib.request.Request(url, headers=headers)
     status: object = None
-    retry_after: float | None = None
+    retry_after: str | None = None
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
-            status = resp.status
+            status, retry_after = resp.status, _raw_retry_after(resp.headers)
             return json.loads(resp.read().decode())
     except Exception as e:
-        kind, retry_after = _classify_usage_error(e)
         if isinstance(e, urllib.error.HTTPError):
-            status = e.code
+            status, retry_after = e.code, _raw_retry_after(e.headers)
         elif status is None:
-            status = kind
+            status = _classify_usage_error(e)[0]
         raise
     finally:
         _logger.info(
             "Usage request account=%s status=%s retry-after=%s %s",
             account,
             status,
-            "-" if retry_after is None else f"{retry_after:.0f}",
+            "-" if retry_after is None
+            else retry_after if retry_after.isdigit() else repr(retry_after),
             _caller_description(),
         )
+
+
+def _raw_retry_after(headers) -> str | None:
+    """The Retry-After header as sent (seconds or HTTP-date), for the log."""
+    value = headers.get("Retry-After") if headers is not None else None
+    return value.strip() if isinstance(value, str) and value.strip() else None
 
 
 def _classify_usage_error(e: Exception) -> tuple[str, float | None]:

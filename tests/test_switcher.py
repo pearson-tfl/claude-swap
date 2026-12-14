@@ -4539,7 +4539,7 @@ class TestListRefresh:
     request for an account in ``usage.skipAccounts`` (AHR #7304: login 3,
     a reserved login, stays identity-only). Plain ``list`` is unchanged."""
 
-    def _run(self, sample_sequence_data, skip, refresh):
+    def _run(self, sample_sequence_data, skip, refresh, warm_first=False):
         from claude_swap.settings import set_setting
 
         sample_sequence_data["sequence"] = [1, 2, 3]
@@ -4576,6 +4576,9 @@ class TestListRefresh:
              patch.object(switcher, "_read_account_credentials",
                           side_effect=lambda num, _email: creds(f"sk-{num}")), \
              patch("claude_swap.oauth.urllib.request.urlopen", side_effect=fake_endpoint):
+            if warm_first:
+                switcher.list_accounts(json_output=True)  # caches every slot
+                requested.clear()
             payload = switcher.list_accounts(json_output=True, refresh=refresh)
         return sorted(requested), {row["number"]: row for row in payload["accounts"]}
 
@@ -4591,6 +4594,19 @@ class TestListRefresh:
         requested, rows = self._run(sample_sequence_data, "3", refresh=True)
         assert requested == ["sk-1", "sk-2"]
         assert rows[3]["email"] == "reserved@example.com"
+        assert rows[1]["usage"] is not None
+
+    def test_skipped_account_is_identity_only_even_when_cached(
+        self, temp_home, mock_claude_config, sample_sequence_data
+    ):
+        """Another caller's cached reading of a reserved login is not
+        republished by the refresh pass (#6700 story 21: identity-only)."""
+        _requested, rows = self._run(
+            sample_sequence_data, "3", refresh=True, warm_first=True
+        )
+        assert rows[3]["email"] == "reserved@example.com"
+        assert rows[3]["usage"] is None
+        assert "lastGoodUsage" not in rows[3]
         assert rows[1]["usage"] is not None
 
     def test_skip_matches_email_case_insensitively(

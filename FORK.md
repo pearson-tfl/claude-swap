@@ -333,15 +333,15 @@ no process, so a 429 could not be traced to the tool that caused it.
 Every request to Anthropic's usage endpoint now leaves one INFO line in
 `claude-swap.log`, success or failure: `Usage request account=N status=…
 retry-after=… pid=… cmd='…' ppid=… parent='…'`. The parent command names the
-caller; tokens on either command line are redacted. The account is its number,
-never the email.
+caller; tokens and emails on either command line are redacted. Retry-After is
+logged as the server sent it. The account is its number, never the email.
 
 `cswap list --refresh` takes today's fetch path; plain `list` is unchanged. It
 is the flag the one reader passes before a later ticket (#7312) makes plain
 `list` serve stored usage only. `--refresh` never sends a usage request for an
 account named in the new `usage.skipAccounts` setting (numbers or emails,
-comma-separated); that account stays listed with its identity. This estate sets
-it to `3`, the reserved login.
+comma-separated); that account stays listed with its identity only, without
+another caller's cached usage. This estate sets it to `3`, the reserved login.
 
 Files: `src/claude_swap/oauth.py`, `src/claude_swap/settings.py`,
 `src/claude_swap/switcher.py`, `src/claude_swap/cli.py`; tests in
