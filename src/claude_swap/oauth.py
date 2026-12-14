@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
+import os
+import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -394,8 +398,42 @@ def fresh_reset_strings(window: dict) -> tuple[str, str] | None:
     return None
 
 
-def request_usage_data(access_token: str) -> dict:
-    """Request raw utilization data from the Anthropic usage API."""
+_TOKEN_RE = re.compile(r"sk-ant-\S+")
+
+
+@functools.cache
+def _caller_description() -> str:
+    """This process and the one that started it, for the usage-request log
+    line: the parent is what tells the one reader's poll from a dashboard
+    repaint. Tokens on either command line are redacted (``add-token``
+    takes one as an argument)."""
+    ppid = os.getppid()
+    try:
+        parent = subprocess.run(
+            ["ps", "-o", "command=", "-p", str(ppid)],
+            capture_output=True, text=True, timeout=2,
+        ).stdout.strip() or "?"
+    except (OSError, subprocess.SubprocessError):
+        parent = "?"  # no ps (Windows) or it hung: the pid still attributes
+
+    def clean(text: str) -> str:
+        return _TOKEN_RE.sub("<redacted>", text)[:300]
+
+    return (
+        f"pid={os.getpid()} cmd={clean(' '.join(sys.argv))!r} "
+        f"ppid={ppid} parent={clean(parent)!r}"
+    )
+
+
+def request_usage_data(access_token: str, account: str = "?") -> dict:
+    """Request raw utilization data from the Anthropic usage API.
+
+    Every request, success or failure, leaves one INFO line with the account
+    number (never the email: the log is pasted into public issues), the HTTP
+    status (or the failure kind when no response came back), any
+    Retry-After, and the calling process — so a spent hourly budget can be
+    traced to whoever spent it (AHR #7304).
+    """
     url = "https://api.anthropic.com/api/oauth/usage"
     headers = {
         "Authorization": f"Bearer {access_token}",
@@ -403,8 +441,27 @@ def request_usage_data(access_token: str) -> dict:
         "User-Agent": "claude-swap/1.0",
     }
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=5) as resp:
-        return json.loads(resp.read().decode())
+    status: object = None
+    retry_after: float | None = None
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            status = resp.status
+            return json.loads(resp.read().decode())
+    except Exception as e:
+        kind, retry_after = _classify_usage_error(e)
+        if isinstance(e, urllib.error.HTTPError):
+            status = e.code
+        elif status is None:
+            status = kind
+        raise
+    finally:
+        _logger.info(
+            "Usage request account=%s status=%s retry-after=%s %s",
+            account,
+            status,
+            "-" if retry_after is None else f"{retry_after:.0f}",
+            _caller_description(),
+        )
 
 
 def _classify_usage_error(e: Exception) -> tuple[str, float | None]:
@@ -703,7 +760,7 @@ def try_fetch_usage_for_account(
         # the 401 path below retries the refresh.
 
     try:
-        data = request_usage_data(access_token)
+        data = request_usage_data(access_token, account_num)
         return UsageOutcome(build_usage_result(data))
     except urllib.error.HTTPError as e:
         kind, retry_after = _classify_usage_error(e)
@@ -752,7 +809,7 @@ def try_fetch_usage_for_account(
             return UsageOutcome(None, error="refresh-failed")
 
         try:
-            data = request_usage_data(new_token)
+            data = request_usage_data(new_token, account_num)
             return UsageOutcome(build_usage_result(data))
         except Exception as retry_error:
             kind, retry_after = _classify_usage_error(retry_error)

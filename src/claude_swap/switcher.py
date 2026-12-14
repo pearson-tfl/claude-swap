@@ -5098,8 +5098,12 @@ class ClaudeAccountSwitcher:
         fetch: set[str] | None = None,
         *,
         scheduled: bool = False,
+        skip: frozenset[str] = frozenset(),
     ) -> dict[str, UsageEntry]:
         """Store-backed usage collection: one :class:`UsageEntry` per account.
+
+        Accounts in ``skip`` are never fetched; their entries are served from
+        the store as-is.
 
         ``fetch=None`` (on-demand callers: ``--list``/``--status``/switch
         strategies, dashboards) makes every account a candidate but respects
@@ -5168,7 +5172,9 @@ class ClaudeAccountSwitcher:
         requested = [
             num
             for num in info_by_num
-            if num not in sentinels and (fetch is None or num in fetch)
+            if num not in sentinels
+            and num not in skip
+            and (fetch is None or num in fetch)
         ]
         if fetch is None:
             # Repair reset-parked plans written by releases that stopped
@@ -5728,6 +5734,7 @@ class ClaudeAccountSwitcher:
         show_token_status: bool = False,
         json_output: bool = False,
         fetch: set[str] | None = None,
+        refresh: bool = False,
     ) -> dict | None:
         """List all managed accounts.
 
@@ -5737,6 +5744,10 @@ class ClaudeAccountSwitcher:
         ``fetch`` restricts which accounts *may* be fetched this pass (the TUI
         watch view's adaptive set); ``None`` — the CLI default — leaves every
         stale account eligible.
+
+        ``refresh`` (``list --refresh``) takes the same fetch path but never
+        sends a usage request for an account named in ``usage.skipAccounts``;
+        that account is still listed, served from the store.
         """
         if not self.sequence_file.exists():
             # JSON mode must never prompt — emit an empty list instead of the
@@ -5752,7 +5763,16 @@ class ClaudeAccountSwitcher:
             return None
 
         accounts_info = self._build_accounts_info()
-        entries = self._collect_usage_entries(accounts_info, fetch=fetch)
+        skip: frozenset[str] = frozenset()
+        if refresh:
+            from claude_swap.settings import load_usage_settings, skip_account_matches
+
+            names = load_usage_settings(self.backup_dir).skip_accounts
+            skip = frozenset(
+                str(info[0]) for info in accounts_info
+                if skip_account_matches(names, str(info[0]), info[1])
+            )
+        entries = self._collect_usage_entries(accounts_info, fetch=fetch, skip=skip)
 
         if json_output:
             return self._build_list_payload(accounts_info, entries)

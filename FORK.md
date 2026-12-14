@@ -22,7 +22,7 @@ a rebase are the way to take later upstream work.
 
 ## What this fork changes
 
-Fixes D1–D9, each a commit with its own review follow-ups. D1–D4 are the original four, each with its own
+Fixes D1–D10, each a commit with its own review follow-ups. D1–D4 are the original four, each with its own
 test file; D5, D6 and D7 were found later on this estate. Nothing else in the tool
 is touched.
 
@@ -321,6 +321,32 @@ installed-CLI fixture instead of bypassing discovery.
 The machine-readable contract and sign-in limitation live in [the launch documentation](README.md#run-multiple-accounts-at-the-same-time-session-mode).
 
 Files: `src/claude_swap/session.py`, `src/claude_swap/cli.py`, `tests/test_session.py`, `tests/test_cli.py`.
+
+### D10 – nobody could tell which caller spent a login's usage budget
+
+Found on this estate
+([AHR #7304](https://github.com/pearson-tfl/Agent-Harness-Reconfig/issues/7304),
+spec #6700, John's ruling #6651: one reader polls the usage meter and everyone
+else reads its saved result). The log recorded failed usage requests only, with
+no process, so a 429 could not be traced to the tool that caused it.
+
+Every request to Anthropic's usage endpoint now leaves one INFO line in
+`claude-swap.log`, success or failure: `Usage request account=N status=…
+retry-after=… pid=… cmd='…' ppid=… parent='…'`. The parent command names the
+caller; tokens on either command line are redacted. The account is its number,
+never the email.
+
+`cswap list --refresh` takes today's fetch path; plain `list` is unchanged. It
+is the flag the one reader passes before a later ticket (#7312) makes plain
+`list` serve stored usage only. `--refresh` never sends a usage request for an
+account named in the new `usage.skipAccounts` setting (numbers or emails,
+comma-separated); that account stays listed with its identity. This estate sets
+it to `3`, the reserved login.
+
+Files: `src/claude_swap/oauth.py`, `src/claude_swap/settings.py`,
+`src/claude_swap/switcher.py`, `src/claude_swap/cli.py`; tests in
+`tests/test_oauth.py`, `tests/test_switcher.py` (`TestListRefresh`),
+`tests/test_cli.py`, `tests/test_settings.py`, `tests/test_config_cli.py`.
 
 ## What this fork deliberately does not do
 
