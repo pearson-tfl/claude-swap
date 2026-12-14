@@ -5747,7 +5747,7 @@ class ClaudeAccountSwitcher:
 
         ``refresh`` (``list --refresh``) takes the same fetch path but never
         sends a usage request for an account named in ``usage.skipAccounts``;
-        that account is still listed, served from the store.
+        that account is still listed, identity only (no usage, cached or new).
         """
         if not self.sequence_file.exists():
             # JSON mode must never prompt — emit an empty list instead of the
