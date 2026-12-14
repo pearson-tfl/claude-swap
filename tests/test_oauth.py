@@ -1522,3 +1522,146 @@ class TestLoginExpiresAtIso:
     ])
     def test_anything_but_a_positive_epoch_is_unknown(self, creds):
         assert oauth.login_expires_at_iso(creds) is None
+
+
+class TestUsageRequestLog:
+    """Every request to the usage endpoint leaves one INFO line naming the
+    account, the HTTP status, any Retry-After, and the process behind it
+    (AHR #7304) — success or failure."""
+
+    CREDS = json.dumps({"claudeAiOauth": {
+        "accessToken": "sk-ant-oat01-live", "expiresAt": 9_999_999_999_000,
+    }})
+
+    @staticmethod
+    def _request_lines(caplog):
+        return [
+            r.getMessage() for r in caplog.records
+            if r.getMessage().startswith("Usage request")
+        ]
+
+    def _fetch(self, caplog, side_effect=None, return_value=None):
+        import logging
+        with (
+            patch("claude_swap.oauth.urllib.request.urlopen",
+                  side_effect=side_effect, return_value=return_value),
+            patch("claude_swap.oauth._caller_description",
+                  return_value="pid=4242 cmd='cswap list --json --refresh' "
+                               "ppid=7 parent='python3 table.py'"),
+            caplog.at_level(logging.INFO, logger="claude-swap"),
+        ):
+            oauth.try_fetch_usage_for_account(
+                "5", "a@b.c", self.CREDS, is_active=False,
+            )
+        return self._request_lines(caplog)
+
+    def test_success_logs_account_status_and_caller(self, caplog):
+        resp = MagicMock()
+        resp.status = 200
+        resp.read.return_value = json.dumps(
+            {"five_hour": {"utilization": 1.0, "resets_at": None}}
+        ).encode()
+        resp.__enter__ = lambda s: s
+        resp.__exit__ = MagicMock(return_value=False)
+        lines = self._fetch(caplog, return_value=resp)
+        assert lines == [
+            "Usage request account=5 status=200 retry-after=- "
+            "pid=4242 cmd='cswap list --json --refresh' "
+            "ppid=7 parent='python3 table.py'"
+        ]
+
+    def test_429_logs_status_and_retry_after(self, caplog):
+        import email.message
+        hdrs = email.message.Message()
+        hdrs["Retry-After"] = "3600"
+        err = urllib.error.HTTPError(
+            "https://api.anthropic.com/api/oauth/usage", 429, "Too Many",
+            hdrs=hdrs, fp=None,
+        )
+        lines = self._fetch(caplog, side_effect=err)
+        assert len(lines) == 1
+        assert "account=5 status=429 retry-after=3600 " in lines[0]
+        assert "pid=4242" in lines[0]
+
+    def test_network_failure_still_logs_one_line(self, caplog):
+        lines = self._fetch(caplog, side_effect=TimeoutError())
+        assert len(lines) == 1
+        assert "account=5 status=timeout retry-after=- " in lines[0]
+
+    def test_success_with_retry_after_logs_it(self, caplog):
+        import email.message
+        resp = MagicMock()
+        resp.status = 200
+        resp.headers = email.message.Message()
+        resp.headers["Retry-After"] = "120"
+        resp.read.return_value = b"{}"
+        resp.__enter__ = lambda s: s
+        resp.__exit__ = MagicMock(return_value=False)
+        lines = self._fetch(caplog, return_value=resp)
+        assert "account=5 status=200 retry-after=120 " in lines[0]
+
+    def test_http_date_retry_after_is_logged_as_sent(self, caplog):
+        import email.message
+        hdrs = email.message.Message()
+        hdrs["Retry-After"] = "Wed, 21 Oct 2026 07:28:00 GMT"
+        err = urllib.error.HTTPError(
+            "https://api.anthropic.com/api/oauth/usage", 429, "Too Many",
+            hdrs=hdrs, fp=None,
+        )
+        lines = self._fetch(caplog, side_effect=err)
+        assert "status=429 retry-after='Wed, 21 Oct 2026 07:28:00 GMT' " in lines[0]
+
+    def test_a_failing_caller_lookup_never_costs_the_fetch(self, caplog):
+        import logging
+        resp = MagicMock()
+        resp.status = 200
+        resp.read.return_value = json.dumps(
+            {"five_hour": {"utilization": 3.0, "resets_at": None}}
+        ).encode()
+        resp.__enter__ = lambda s: s
+        resp.__exit__ = MagicMock(return_value=False)
+        oauth._caller_description.cache_clear()
+        try:
+            with (
+                patch("claude_swap.oauth.urllib.request.urlopen", return_value=resp),
+                patch("claude_swap.oauth.subprocess.run",
+                      side_effect=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")),
+                caplog.at_level(logging.INFO, logger="claude-swap"),
+            ):
+                outcome = oauth.try_fetch_usage_for_account(
+                    "5", "a@b.c", self.CREDS, is_active=False,
+                )
+        finally:
+            oauth._caller_description.cache_clear()
+        assert outcome.usage["five_hour"]["pct"] == 3.0
+        lines = self._request_lines(caplog)
+        assert len(lines) == 1 and "status=200" in lines[0]
+
+
+class TestCallerDescription:
+    def test_names_this_process_and_its_parent(self):
+        import os
+        with patch("claude_swap.oauth.sys.argv",
+                   ["/bin/cswap", "list", "--json", "--refresh"]):
+            oauth._caller_description.cache_clear()
+            try:
+                text = oauth._caller_description()
+            finally:
+                oauth._caller_description.cache_clear()
+        assert text.startswith(
+            f"pid={os.getpid()} cmd='/bin/cswap list --json --refresh' "
+            f"ppid={os.getppid()} parent="
+        )
+
+    def test_redacts_tokens_on_the_command_line(self):
+        with patch("claude_swap.oauth.sys.argv",
+                   ["cswap", "add-token", "sk-ant-oat01-SECRET", "--email",
+                    "Someone@Example.com"]):
+            oauth._caller_description.cache_clear()
+            try:
+                text = oauth._caller_description()
+            finally:
+                oauth._caller_description.cache_clear()
+        assert "SECRET" not in text
+        assert "Example.com" not in text
+        assert "cmd='cswap add-token <redacted> --email <redacted>'" in text

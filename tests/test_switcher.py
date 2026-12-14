@@ -4534,6 +4534,96 @@ class TestResolveIdentifierAmbiguity:
 
 # ── Task 7: list_accounts org display ────────────────────────────────────────
 
+class TestListRefresh:
+    """``list --refresh`` takes today's fetch path but never sends a usage
+    request for an account in ``usage.skipAccounts`` (AHR #7304: login 3,
+    a reserved login, stays identity-only). Plain ``list`` is unchanged."""
+
+    def _run(self, sample_sequence_data, skip, refresh, warm_first=False):
+        from claude_swap.settings import set_setting
+
+        sample_sequence_data["sequence"] = [1, 2, 3]
+        sample_sequence_data["accounts"]["3"] = {
+            "email": "reserved@example.com", "uuid": "uuid-3",
+            "added": "2024-01-03T00:00:00Z",
+        }
+        switcher = ClaudeAccountSwitcher()
+        switcher._setup_directories()
+        switcher._write_json(switcher.sequence_file, sample_sequence_data)
+        if skip is not None:
+            set_setting(switcher.backup_dir, "usage.skipAccounts", skip)
+
+        def creds(token):
+            return json.dumps({"claudeAiOauth": {
+                "accessToken": token, "expiresAt": 9_999_999_999_000,
+            }})
+
+        requested = []
+
+        def fake_endpoint(req, timeout=0):
+            requested.append(req.get_header("Authorization").split()[-1])
+            resp = MagicMock()
+            resp.status = 200
+            resp.read.return_value = json.dumps({
+                "five_hour": {"utilization": 10.0, "resets_at": None},
+                "seven_day": {"utilization": 20.0, "resets_at": None},
+            }).encode()
+            resp.__enter__ = lambda s: s
+            resp.__exit__ = MagicMock(return_value=False)
+            return resp
+
+        with patch.object(switcher, "_read_credentials", return_value=creds("sk-1")), \
+             patch.object(switcher, "_read_account_credentials",
+                          side_effect=lambda num, _email: creds(f"sk-{num}")), \
+             patch("claude_swap.oauth.urllib.request.urlopen", side_effect=fake_endpoint):
+            if warm_first:
+                switcher.list_accounts(json_output=True)  # caches every slot
+                requested.clear()
+            payload = switcher.list_accounts(json_output=True, refresh=refresh)
+        return sorted(requested), {row["number"]: row for row in payload["accounts"]}
+
+    def test_refresh_fetches_every_account_like_plain_list(
+        self, temp_home, mock_claude_config, sample_sequence_data
+    ):
+        requested, _rows = self._run(sample_sequence_data, None, refresh=True)
+        assert requested == ["sk-1", "sk-2", "sk-3"]
+
+    def test_refresh_skips_listed_account_but_keeps_its_identity(
+        self, temp_home, mock_claude_config, sample_sequence_data
+    ):
+        requested, rows = self._run(sample_sequence_data, "3", refresh=True)
+        assert requested == ["sk-1", "sk-2"]
+        assert rows[3]["email"] == "reserved@example.com"
+        assert rows[1]["usage"] is not None
+
+    def test_skipped_account_is_identity_only_even_when_cached(
+        self, temp_home, mock_claude_config, sample_sequence_data
+    ):
+        """Another caller's cached reading of a reserved login is not
+        republished by the refresh pass (#6700 story 21: identity-only)."""
+        _requested, rows = self._run(
+            sample_sequence_data, "3", refresh=True, warm_first=True
+        )
+        assert rows[3]["email"] == "reserved@example.com"
+        assert rows[3]["usage"] is None
+        assert "lastGoodUsage" not in rows[3]
+        assert rows[1]["usage"] is not None
+
+    def test_skip_matches_email_case_insensitively(
+        self, temp_home, mock_claude_config, sample_sequence_data
+    ):
+        requested, _rows = self._run(
+            sample_sequence_data, "9, Reserved@Example.com", refresh=True
+        )
+        assert requested == ["sk-1", "sk-2"]
+
+    def test_plain_list_is_unchanged_by_the_setting(
+        self, temp_home, mock_claude_config, sample_sequence_data
+    ):
+        requested, _rows = self._run(sample_sequence_data, "3", refresh=False)
+        assert requested == ["sk-1", "sk-2", "sk-3"]
+
+
 class TestListAccountsOrgDisplay:
     def test_shows_org_name_and_personal(self, temp_home, mock_credentials_file,
                                          sample_sequence_data_with_org, capsys):

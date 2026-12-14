@@ -158,6 +158,7 @@ class TestCLI:
         switcher_cls.return_value.list_accounts.assert_called_once_with(
             show_token_status=True,
             json_output=False,
+            refresh=False,
         )
 
     def test_strategy_best_requires_switch(self, capsys):
@@ -950,8 +951,28 @@ class TestSubcommandAliases:
             switcher_cls.return_value.list_accounts.return_value = payload
             cli.main()
         switcher_cls.return_value.list_accounts.assert_called_once_with(
-            show_token_status=False, json_output=True,
+            show_token_status=False, json_output=True, refresh=False,
         )
+
+    def test_list_refresh_reaches_list_accounts(self):
+        """`cswap list --json --refresh` asks list_accounts for the refresh path."""
+        payload = {"schemaVersion": 1, "accounts": []}
+        with patch("claude_swap.cli.ClaudeAccountSwitcher") as switcher_cls, \
+             patch.object(sys, "argv", ["claude-swap", "list", "--json", "--refresh"]), \
+             patch("os.geteuid", return_value=1000, create=True), \
+             patch("claude_swap.update_check.check_for_update", return_value=None):
+            switcher_cls.return_value.list_accounts.return_value = payload
+            cli.main()
+        switcher_cls.return_value.list_accounts.assert_called_once_with(
+            show_token_status=False, json_output=True, refresh=True,
+        )
+
+    def test_refresh_rejected_without_list(self, capsys):
+        with patch.object(sys, "argv", ["claude-swap", "status", "--refresh"]):
+            with pytest.raises(SystemExit) as excinfo:
+                cli.main()
+        assert excinfo.value.code == 2
+        assert "--refresh can only be used with 'list'" in capsys.readouterr().err
 
     def test_run_subcommand_still_dispatches(self):
         """`cswap run 2` keeps reaching the session pre-dispatch (not translated)."""
@@ -1020,7 +1041,7 @@ class TestJsonOutputCli:
             cli.main()
 
         switcher_cls.return_value.list_accounts.assert_called_once_with(
-            show_token_status=False, json_output=True,
+            show_token_status=False, json_output=True, refresh=False,
         )
         out = capsys.readouterr().out
         assert json.loads(out) == payload  # exactly one JSON object, no extra text
